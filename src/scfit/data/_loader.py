@@ -65,7 +65,7 @@ class Loader:
         seed: int = 0,
         to: str | None = None,
         preload_to_gpu: bool = False,
-        sampler: SamplerParams | Mapping[str, int],
+        sampler: SamplerParams | Mapping[str, int] | None = None,
         stream_samplers: Mapping[str, SamplerParams | Mapping[str, int]] | None = None,
     ) -> None:
         links = dict(links or {})
@@ -98,6 +98,10 @@ class Loader:
                     f"stream {name!r} has no reps: metadata-only streams are EvalLoader-only (the training "
                     "Loader streams cells). Give it a rep, or iterate it with EvalLoader."
                 )
+            if s.sampler is not None:  # the stream's own annbatch sampler: no SamplerParams to resolve
+                continue
+            if stream_samplers.get(name, sampler) is None:
+                raise ValueError(f"stream {name!r} needs `sampler=` (SamplerParams) or its own Stream.sampler.")
             eff = SamplerParams.model_validate(stream_samplers.get(name, sampler))
             if s.in_memory and eff.chunk_size != 1:
                 raise ValueError(
@@ -105,7 +109,8 @@ class Loader:
                     "from RAM in one shot and must use chunk_size=1."
                 )
             self._cfg[name] = eff
-        self._root_batch_size = self._cfg[_PRIMARY].batch_size
+        primary_sampler = self._streams[_PRIMARY].sampler
+        self._root_batch_size = None if primary_sampler is not None else self._cfg[_PRIMARY].batch_size
 
         # One RNG per stream, spawned off default_rng(seed). Samplers deepcopy (never advance) these, so a
         # stream's oracle/target/link samplers start identical, stay in lockstep, and are seed-reproducible.
@@ -131,22 +136,31 @@ class Loader:
         # a fresh epoch of this length each pass — and ``n_iters`` never touches the samplers, so the schedule
         # is independent of any cap.
         n_root_obs = len(self._f[_PRIMARY].codes)
-        self.n_batches = self._pass_len = max(1, n_root_obs // self._root_batch_size)
+        if primary_sampler is not None:  # a custom sampler knows how many batches a pass of it makes
+            self.n_batches = self._pass_len = max(1, primary_sampler.n_batches(n_root_obs))
+        else:
+            self.n_batches = self._pass_len = max(1, n_root_obs // self._root_batch_size)
         self.n_iters: int | None = None
 
         # The primary's sampler is the oracle; the primary's reps and each link's inner all deepcopy it. Every
         # sampler that must agree within a pass IS a deepcopy of one seeded oracle — that is what keeps them in
         # lockstep, makes a stream's reps read the same rows, and lets a pickled loader resume the same stream.
-        self._oracle_sampler = self._new_class_sampler(_PRIMARY)
+        self._oracle_sampler = (
+            deepcopy(primary_sampler) if primary_sampler is not None else self._new_class_sampler(_PRIMARY)
+        )
         self._loaders: dict[str, dict[Rep, AnnbatchLoader]] = {
             _PRIMARY: self._build_per_rep_loaders(_PRIMARY, deepcopy(self._oracle_sampler))
         }
         for name in self._links:
             # match_on set → bound to the primary's per-batch class; match_on=() → an independent
             # (unconditional) draw from the link's own weights.
-            link_sampler = (
-                self._new_bound_sampler(name) if self._streams[name].match_on else self._new_class_sampler(name)
-            )
+            link = self._streams[name]
+            if link.sampler is not None:
+                link_sampler = deepcopy(link.sampler)
+            elif link.match_on:
+                link_sampler = self._new_bound_sampler(name)
+            else:
+                link_sampler = self._new_class_sampler(name)
             self._loaders[name] = self._build_per_rep_loaders(name, link_sampler)
 
         self._iters: dict[str, dict[Rep, Iterator[dict]]] | None = None
@@ -176,7 +190,7 @@ class Loader:
         seed: int = 0,
         to: str | None = None,
         preload_to_gpu: bool = False,
-        sampler: SamplerParams | Mapping[str, int],
+        sampler: SamplerParams | Mapping[str, int] | None = None,
         stream_samplers: Mapping[str, SamplerParams | Mapping[str, int]] | None = None,
     ) -> Loader:
         """Build a :class:`Loader` from ``{source_key: path | [paths]}`` (zarr opened backed, or ``.h5ad``).

@@ -61,6 +61,10 @@ class EvalLoader:
         self._primary = primary
         self._links = dict(links or {})
         validate_links(primary, self._links)
+        if any(s.sampler is not None for s in (primary, *self._links.values())):
+            # ponytail: an ordered leaf walk has no use for a custom sampler; a non-shuffling custom sampler
+            # through `Loader` already gives a deterministic full pass. Wire it in here if one ever needs to.
+            raise ValueError("EvalLoader walks groups itself; iterate a stream with its own sampler via Loader.")
         self._sources = build_sources(sources)
         self._union_cache: dict[tuple[str, ...], Source] = {}
 

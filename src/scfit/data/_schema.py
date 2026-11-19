@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 
 import anndata as ad
 import numpy as np
+from annbatch.abc import Sampler
 from anndata.acc import AdRef, LayerAcc, MultiAcc
 from pydantic import BaseModel, ConfigDict, PositiveInt
 
@@ -113,6 +114,12 @@ class Stream:
     in_memory
         Materialize this stream's selected (positive-weight) cells into RAM once, instead of re-reading the
         source each batch (for a small, frequently re-drawn pool such as a matched control).
+    sampler
+        An annbatch :class:`~annbatch.abc.Sampler` that decides which rows each batch reads and how the read rows
+        split into batches (its ``LoadRequest``'s ``requests`` and ``splits``), instead of the class sampler built
+        from ``group_by`` and ``weights``. For batches that are not draws from one group: a spatial tile with its
+        neighbour margin, say, where a cell can sit in several batches. The batch's ``leaves`` entry is then the
+        group of its first row.
     """
 
     def __init__(
@@ -124,6 +131,7 @@ class Stream:
         weights: Weights | None = None,
         match_on: Sequence[str] = (),
         in_memory: bool = False,
+        sampler: Sampler | None = None,
     ) -> None:
         keys = (source_key,) if isinstance(source_key, str) else tuple(source_key)
         if not keys or not all(isinstance(k, str) and k for k in keys):
@@ -149,6 +157,8 @@ class Stream:
                     raise ValueError(f"weight key {k!r} arity != group_by {group_by}.")
             if any(w < 0 for w in weights.values()):
                 raise ValueError("Stream.weights must be non-negative.")
+        if sampler is not None and (weights is not None or match_on or in_memory):
+            raise ValueError("Stream.sampler decides the rows itself: it takes no weights, match_on or in_memory.")
 
         self.source_key = source_key
         self.source_keys: tuple[str, ...] = keys  # normalized; one, or several to unify over
@@ -157,6 +167,7 @@ class Stream:
         self.weights = weights
         self.match_on = tuple(match_on)
         self.in_memory = in_memory
+        self.sampler = sampler
 
 
 def validate_links(primary: Stream, links: Mapping[str, Stream]) -> None:
