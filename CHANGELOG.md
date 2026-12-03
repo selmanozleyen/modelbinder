@@ -18,9 +18,9 @@ and this project adheres to [Semantic Versioning][].
   namespace to install
 - `ComponentConfig.migrate_spec(fields, from_version=...)`: override it to convert an older spec's fields before
   validation. Nested configs migrate independently
-- `ComponentConfig.load_pretrained(path_or_repo_id, revision=None)` returns `(config, folder)`. Called on a config
-  family, it requires that family and is typed as it
-- `load_module(module, folder, name="module", strict=True)` loads one saved module's weights into a built module
+- `ComponentConfig.load_pretrained(path_or_repo_id, *, revision=None)` returns `(config, folder)`. Called on a config
+  family, it requires that family and is typed as it. A local path may start with `~`
+- `load_module(module, folder, name="module", *, strict=True)` loads one saved module's weights into a built module
   through `safetensors.torch.load_model`
 - The package ships `py.typed`
 - Tutorial notebook: a linear regression saved and loaded, and renaming a field with and without reading older specs

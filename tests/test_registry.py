@@ -1,4 +1,4 @@
-"""The registry's public surface: specs, open families, portability, and the config-to-implementation link."""
+"""The registry's public surface: specs, open families, versions, portability and discovery."""
 
 from __future__ import annotations
 
@@ -15,44 +15,11 @@ from modelbinder.registry import ComponentConfig, PortabilityError, component
 class _Widget(ComponentConfig):
     width: int = 3
 
-
-def test_round_trips_through_a_json_spec():
-    spec = _Widget(width=5).to_spec()
-    assert spec == {"type": "tests.widget", "version": 1, "width": 5}
-    assert ComponentConfig.from_spec(json.loads(json.dumps(spec))) == _Widget(width=5)
-
-
-@pytest.mark.parametrize(
-    ("spec", "match"),
-    [
-        ({"type": "tests.nonexistent", "version": 1}, "Unknown type"),
-        ({"type": ["tests.widget"], "version": 1}, "is a string"),
-        ({"type": "tests.widget"}, "requires a 'version'"),
-    ],
-    ids=["unknown_type", "list_type", "missing_version"],
-)
-def test_bad_specs_are_rejected(spec, match):
-    with pytest.raises(ValidationError, match=match):
-        ComponentConfig.from_spec(spec)
-
-
-@component("tests.positive")
-class _Positive(ComponentConfig):
-    n: int = 1
-
     @model_validator(mode="after")
-    def _check(self) -> _Positive:
-        if self.n <= 0:
-            raise ValueError("n must be positive")
+    def _check(self) -> _Widget:
+        if self.width <= 0:
+            raise ValueError("width must be positive")
         return self
-
-
-def test_copies_and_construction_are_validated():
-    with pytest.raises(ValidationError, match="positive"):
-        _Positive().model_copy(update={"n": 0})
-    with pytest.raises(ValidationError, match="positive"):
-        _Positive.model_construct(n=0)
-    assert _Positive().model_copy(update={"n": 2}) == _Positive(n=2)
 
 
 class _Enc(ComponentConfig):  # an open family: members register anywhere
@@ -77,96 +44,15 @@ class _Encoders(ComponentConfig):
     either: _OneHot | _Label | None = None
 
 
-def test_a_family_field_keeps_each_members_class_and_fields():
-    config = _Encoders(
-        by_key={"a": _OneHot(categories=("x",)), "b": _Label()},
-        ordered=[_Label(classes=("y",))],
-        one=_OneHot(),
-        either=_Label(),
-    )
-    spec = config.to_spec()
-    assert spec["by_key"]["a"] == {
-        "type": "tests.one_hot",
-        "version": 1,
-        "categories": ["x"],
-    }  # not cut to the base's fields
-    assert ComponentConfig.from_spec(json.loads(json.dumps(spec))) == config
-
-
-def test_a_family_field_needs_a_type():
-    with pytest.raises(ValidationError, match="family base"):
-        _Encoders.model_validate({"one": {"categories": ("x",)}})
-
-
-def test_a_spec_of_the_wrong_family_is_rejected():
-    with pytest.raises(ValidationError, match="is not a _Enc"):
-        _Encoders.from_spec({"type": "tests.encoders", "version": 1, "one": {"type": "tests.widget", "version": 1}})
-
-
-def test_a_nested_spec_needs_a_version():
-    with pytest.raises(ValidationError, match="requires a 'version'"):
-        _Encoders.from_spec({"type": "tests.encoders", "version": 1, "one": {"type": "tests.one_hot"}})
-
-
 @component("tests.node")
 class _Node(ComponentConfig):
     children: list[_Node] = []
-
-
-def test_a_component_may_name_itself():
-    tree = _Node(children=[_Node(), _Node(children=[_Node()])])
-    assert ComponentConfig.from_spec(tree.to_spec()) == tree
-
-
-@component("tests.holder")
-class _Holder(ComponentConfig):
-    obj: Any = None
-
-
-@pytest.mark.parametrize(
-    "live",
-    [object(), len, float("nan"), {1, 2}, {1: "a"}, b"ab"],
-    ids=["instance", "callable", "nan", "set", "int_key", "bytes"],
-)
-def test_live_objects_have_no_spec(live):
-    with pytest.raises(PortabilityError):
-        _Holder(obj=live).to_spec()
-
-
-def test_an_unregistered_subclass_has_no_spec():
-    class _Unregistered(_OneHot):
-        pass
-
-    for config in (_Unregistered(), _Encoders(one=_Unregistered())):  # top level and nested
-        with pytest.raises(PortabilityError, match="not registered"):
-            config.to_spec()
-
-
-@pytest.mark.parametrize("name", ["type", "version"])
-def test_type_and_version_are_reserved(name):
-    with pytest.raises(TypeError, match="reserved"):
-        component(f"tests.reserved_{name}")(
-            type("_Reserved", (ComponentConfig,), {"__module__": __name__, "__annotations__": {name: str}, name: "x"})
-        )
-
-
-def test_type_ids_are_unique():
-    with pytest.raises(ValueError, match="already registered"):
-
-        @component("tests.widget")
-        class _Again(ComponentConfig):
-            pass
 
 
 @component("tests.versioned", version=2)
 class _Versioned(ComponentConfig):
     width: int
     depth: int = 1
-
-
-def test_specs_carry_their_version_and_older_ones_parse_as_is():
-    assert _Versioned(width=2).to_spec() == {"type": "tests.versioned", "version": 2, "width": 2, "depth": 1}
-    assert ComponentConfig.from_spec({"type": "tests.versioned", "version": 1, "width": 2}) == _Versioned(width=2)
 
 
 @component("tests.renamed", version=2)
@@ -193,6 +79,109 @@ class _RenamedHolder(ComponentConfig):
         return fields
 
 
+def test_a_spec_carries_its_type_and_version():
+    assert _Widget(width=5).to_spec() == {"type": "tests.widget", "version": 1, "width": 5}
+    assert _Versioned(width=2).to_spec() == {"type": "tests.versioned", "version": 2, "width": 2, "depth": 1}
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        _Widget(width=5),
+        _Encoders(
+            by_key={"a": _OneHot(categories=("x",)), "b": _Label()},
+            ordered=[_Label(classes=("y",))],
+            one=_OneHot(),
+            either=_Label(),
+        ),
+        _Node(children=[_Node(), _Node(children=[_Node()])]),
+        _Versioned(width=2),
+    ],
+    ids=["widget", "family_members", "self_reference", "versioned"],
+)
+def test_round_trips_through_a_json_spec(config):
+    assert ComponentConfig.from_spec(json.loads(json.dumps(config.to_spec()))) == config
+
+
+@pytest.mark.parametrize(
+    ("family", "spec", "match"),
+    [
+        (ComponentConfig, {"type": "tests.nonexistent", "version": 1}, "Unknown type"),
+        (ComponentConfig, {"type": ["tests.widget"], "version": 1}, "is a string"),
+        (ComponentConfig, {"type": "tests.widget"}, "requires a 'version'"),
+        (_Encoders, {"type": "tests.encoders", "version": 1, "one": {"type": "tests.one_hot"}}, "requires a 'version'"),
+        (
+            _Encoders,
+            {"type": "tests.encoders", "version": 1, "one": {"type": "tests.widget", "version": 1}},
+            "is not a _Enc",
+        ),
+        (_Encoders, {"type": "tests.encoders", "version": 1, "one": {"categories": ["x"]}}, "family base"),
+        (ComponentConfig, {"type": "tests.versioned", "version": 3, "width": 2}, "newer than the 2"),
+        (ComponentConfig, {"type": "tests.versioned", "version": 0, "width": 2}, "positive integer"),
+        (ComponentConfig, {"type": "tests.versioned", "version": True, "width": 2}, "positive integer"),
+        (ComponentConfig, {"type": "tests.versioned", "version": "2", "width": 2}, "positive integer"),
+        (ComponentConfig, {"type": "tests.renamed", "version": 2, "size": 2}, "size"),
+    ],
+    ids=[
+        "unknown_type",
+        "list_type",
+        "missing_version",
+        "nested_missing_version",
+        "wrong_family",
+        "family_needs_type",
+        "newer_version",
+        "zero_version",
+        "bool_version",
+        "string_version",
+        "current_version_old_field",
+    ],
+)
+def test_bad_specs_are_rejected(family, spec, match):
+    with pytest.raises(ValidationError, match=match):
+        family.from_spec(spec)
+
+
+_HOLDER_V2 = {"type": "tests.renamed_holder", "version": 2}
+
+
+@pytest.mark.parametrize(
+    ("family", "spec", "expected"),
+    [
+        (ComponentConfig, {"type": "tests.versioned", "version": 1, "width": 2}, _Versioned(width=2)),
+        (_Renamed, {"type": "tests.renamed", "version": 1, "size": 2}, _Renamed(width=2)),
+        (ComponentConfig, {"type": "tests.renamed", "version": 1, "size": 2}, _Renamed(width=2)),
+        (
+            _RenamedHolder,
+            {**_HOLDER_V2, "child": {"type": "tests.renamed", "version": 1, "size": 2}},
+            _RenamedHolder(inner=_Renamed(width=2)),
+        ),
+        (
+            _RenamedHolder,
+            {**_HOLDER_V2, "child": {"type": "tests.renamed", "version": 2, "width": 2}},
+            _RenamedHolder(inner=_Renamed(width=2)),
+        ),
+        (_RenamedHolder, {**_HOLDER_V2, "child": {"width": 2}}, _RenamedHolder(inner=_Renamed(width=2))),
+    ],
+    ids=["no_hook_v1_as_is", "renamed_v1", "renamed_v1_via_family", "nested_old", "nested_current", "nested_untagged"],
+)
+def test_older_specs_load(family, spec, expected):
+    assert family.from_spec(spec) == expected
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: _Widget().model_copy(update={"width": 0}),
+        lambda: _Widget.model_construct(width=0),
+        lambda: _Renamed(size=2),  # pyright: ignore[reportCallIssue]
+    ],
+    ids=["copy", "construct", "constructor_does_not_migrate"],
+)
+def test_construction_is_validated(make):
+    with pytest.raises(ValidationError):
+        make()
+
+
 @component("tests.aliased", version=2)
 class _Aliased(ComponentConfig):
     width: int = Field(alias="w")
@@ -213,46 +202,57 @@ def test_an_older_spec_of_the_class_itself_is_validated_once():
     assert loaded.width == 2
 
 
-def test_only_older_specs_are_migrated():
-    v1 = {"type": "tests.renamed", "version": 1, "size": 2}
-    assert ComponentConfig.from_spec(v1) == _Renamed.from_spec(v1) == _Renamed(width=2)
-    with pytest.raises(ValidationError, match="size"):
-        ComponentConfig.from_spec({**v1, "version": 2})
-    with pytest.raises(ValidationError, match="size"):
-        _Renamed(size=2)  # pyright: ignore[reportCallIssue]
+@component("tests.holder")
+class _Holder(ComponentConfig):
+    obj: Any = None
 
 
 @pytest.mark.parametrize(
-    "child",
+    "live",
+    [object(), len, float("nan"), {1, 2}, {1: "a"}, b"ab"],
+    ids=["instance", "callable", "nan", "set", "int_key", "bytes"],
+)
+def test_live_objects_have_no_spec(live):
+    with pytest.raises(PortabilityError):
+        _Holder(obj=live).to_spec()
+
+
+def test_an_unregistered_subclass_has_no_spec():
+    class _Unregistered(_OneHot):
+        pass
+
+    for config in (_Unregistered(), _Encoders(one=_Unregistered())):  # top level and nested
+        with pytest.raises(PortabilityError, match="not registered"):
+            config.to_spec()
+
+
+@pytest.mark.parametrize(
+    ("type_id", "version", "fields", "error", "match"),
     [
-        {"type": "tests.renamed", "version": 1, "size": 2},
-        {"type": "tests.renamed", "version": 2, "width": 2},
-        {"width": 2},
+        ("widget2", 1, {}, ValueError, "must be 'tests.<name>'"),
+        ("other_pkg.widget", 1, {}, ValueError, "must be 'tests.<name>'"),
+        ("tests.", 1, {}, ValueError, "must be 'tests.<name>'"),
+        ("tests.widget", 1, {}, ValueError, "already registered"),
+        ("tests.reserved_type", 1, {"type": str}, TypeError, "reserved"),
+        ("tests.reserved_version", 1, {"version": str}, TypeError, "reserved"),
+        ("tests.version_zero", 0, {}, TypeError, "positive integer"),
+        ("tests.version_bool", True, {}, TypeError, "positive integer"),
     ],
-    ids=["old", "current", "untagged"],
+    ids=[
+        "no_namespace",
+        "foreign_namespace",
+        "empty_name",
+        "duplicate",
+        "reserved_type",
+        "reserved_version",
+        "version_zero",
+        "version_bool",
+    ],
 )
-def test_nested_configs_migrate_at_their_own_version(child):
-    spec = {"type": "tests.renamed_holder", "version": 2, "child": child}
-    assert _RenamedHolder.from_spec(spec) == _RenamedHolder(inner=_Renamed(width=2))
-
-
-@pytest.mark.parametrize(
-    ("version", "match"),
-    [(3, "newer than the 2"), (0, "positive integer"), (True, "positive integer"), ("2", "positive integer")],
-    ids=["newer", "zero", "bool", "string"],
-)
-def test_bad_versions_are_rejected(version, match):
-    with pytest.raises(ValidationError, match=match):
-        ComponentConfig.from_spec({"type": "tests.versioned", "version": version, "width": 2})
-
-
-def test_type_ids_are_namespaced_by_the_registering_package():
-    for bad in ("widget2", "other_pkg.widget", "tests."):
-        with pytest.raises(ValueError, match="must be 'tests.<name>'"):
-
-            @component(bad)
-            class _Bad(ComponentConfig):
-                pass
+def test_bad_registrations_are_refused(type_id, version, fields, error, match):
+    namespace = {"__module__": __name__, "__annotations__": fields, **dict.fromkeys(fields, "x")}
+    with pytest.raises(error, match=match):
+        component(type_id, version=version)(type("_Bad", (ComponentConfig,), namespace))
 
 
 @pytest.fixture
@@ -266,13 +266,15 @@ def plugins(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setattr(registry, "_REGISTRY", dict(registry._REGISTRY))
     available: list[EntryPoint] = []
-    monkeypatch.setattr(registry, "entry_points", lambda group, name: [ep for ep in available if ep.name == name])
+    monkeypatch.setattr(
+        registry, "entry_points", lambda group, name: [ep for ep in available if (ep.group, ep.name) == (group, name)]
+    )
 
     def add(module: str, source: str, *, entry_point: bool = True) -> None:
         (tmp_path / f"{module}.py").write_text(source)
         monkeypatch.delitem(sys.modules, module, raising=False)
         if entry_point:
-            available.append(EntryPoint(name=module, value=module, group=registry.ENTRY_POINT_GROUP))
+            available.append(EntryPoint(name=module, value=module, group="modelbinder.components"))
 
     yield add
     for ep in available:

@@ -2,8 +2,7 @@
 
 A folder holds ``config.json`` (the spec), one ``<name>/model.safetensors`` per module and a ``README.md``
 model card. Weights go through ``safetensors.torch.save_model`` and ``load_model``, so tied weights are written once
-and stay tied in a module built tied. Each spec carries its component's version; a newer install reads an older spec
-through :meth:`~modelbinder.registry.ComponentConfig.migrate_spec`, and an older install refuses a newer one.
+and stay tied in a module built tied.
 
 Share one with ``huggingface_hub.HfApi``: ``create_repo(repo_id, exist_ok=True)``, then
 ``upload_folder(repo_id=repo_id, folder_path=path)``. Pass the repo ID to
@@ -56,9 +55,9 @@ def save_pretrained(
     modules = {} if modules is None else dict(modules)
     for name, module in modules.items():
         if name in ("", ".", "..") or Path(name).name != name:
-            raise ValueError(f"State name {name!r} is not a plain folder name.")
+            raise ValueError(f"Module name {name!r} is not a plain folder name.")
         if name in (CONFIG_NAME, "README.md"):
-            raise ValueError(f"State name {name!r} is taken by the export's own files.")
+            raise ValueError(f"Module name {name!r} is taken by the export's own files.")
         if not isinstance(module, nn.Module):
             raise TypeError(f"{name!r} is a {type(module).__name__}, not an nn.Module.")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -163,7 +162,7 @@ def _read_spec(path_or_repo_id: str | Path, *, revision: str | None) -> tuple[Ma
 
 
 def load_module(module: nn.Module, folder: str | Path, name: str = "module", *, strict: bool = True) -> nn.Module:
-    """Load the weights saved as ``name`` in ``folder`` into ``module``, on CPU, and return it.
+    """Load the weights saved as ``name`` in ``folder`` into ``module`` and return it.
 
     :raises FileNotFoundError: If ``folder`` holds no weights under ``name``.
     :raises RuntimeError: If ``strict`` and the module's keys differ from the saved ones.

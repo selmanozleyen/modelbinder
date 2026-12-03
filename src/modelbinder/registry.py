@@ -9,7 +9,8 @@ that registers them, under its namespace::
     sckitflow = "sckitflow"
 
 A spec is ``{"type": type_id, "version": n, **fields}``, plain JSON. Packages built on modelbinder subclass it, so a family stays
-open: a spec's ``type`` picks the registered class, wherever a field names the family base.
+open: a spec's ``type`` picks the registered class, wherever a field names the family base. A newer install reads an
+older spec through :meth:`ComponentConfig.migrate_spec`, and an older install refuses a newer one.
 """
 
 from __future__ import annotations
@@ -84,7 +85,8 @@ class ComponentConfig(BaseModel):
 
         Override this method when older fields need changing. Return the fields in the
         current schema. The input excludes the spec's ``type`` and ``version`` keys.
-        Leave nested specs tagged so their own config classes can migrate them.
+        Leave nested specs tagged so their own config classes can migrate them. Raise `ValueError` for fields that
+        cannot be migrated, so loading raises a `ValidationError`; other exceptions propagate as they are.
         """
         return fields
 
