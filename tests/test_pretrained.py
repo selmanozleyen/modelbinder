@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from huggingface_hub import ModelCard
 from pydantic import ValidationError
 from safetensors import safe_open
 from torch import nn
@@ -88,10 +89,23 @@ def test_loading_into_other_keys_fails_unless_not_strict(tmp_path):
 
 def test_model_card_tags_every_type(tmp_path):
     _Model().save_folder(tmp_path)
-    card = (tmp_path / "README.md").read_text()
-    assert "library_name: modelbinder" in card
-    for tag in ("modelbinder", "tests.pretrained.model", "tests.pretrained.head"):
-        assert f'- "{tag}"\n' in card
+    card = ModelCard.load(tmp_path / "README.md")
+    assert card.data.to_dict() == {
+        "library_name": "modelbinder",
+        "tags": ["modelbinder", "tests.pretrained.head", "tests.pretrained.model"],
+    }
+
+
+@component("tests.pretrained.carded")
+class _Carded(ComponentConfig):
+    def generate_model_card(self) -> ModelCard:
+        return ModelCard("---\nlibrary_name: mypkg\n---\n\nLoad with `mypkg.load(repo_id)`.\n")
+
+
+def test_a_family_writes_its_own_model_card(tmp_path):
+    _Carded().save_folder(tmp_path)
+    card = ModelCard.load(tmp_path / "README.md")
+    assert card.data.to_dict() == {"library_name": "mypkg"} and "mypkg.load" in card.text
 
 
 def test_overwrite_drops_modules_of_the_earlier_save(tmp_path):

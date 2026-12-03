@@ -22,7 +22,7 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any, ClassVar, Self
 
-from huggingface_hub import snapshot_download
+from huggingface_hub import ModelCard, ModelCardData, snapshot_download
 from pydantic import BaseModel, ConfigDict, ValidationInfo, model_serializer, model_validator
 from pydantic_core import PydanticSerializationError
 from safetensors.torch import save_model
@@ -131,6 +131,16 @@ class ComponentConfig(BaseModel):
             raise ValueError("A spec is a mapping with a 'type'.")
         return cls.model_validate(spec)
 
+    def generate_model_card(self) -> ModelCard:
+        """The ``README.md`` that :meth:`save_folder` writes into a folder that has none.
+
+        Override it to describe a family's models, e.g. to set ``card.data.library_name`` and say how your package
+        loads them.
+        """
+        data = ModelCardData(library_name="modelbinder", tags=["modelbinder", *sorted(_types(self.to_spec()))])
+        load = "Load with `modelbinder.registry.ComponentConfig.load_folder(repo_id)`."
+        return ModelCard(f"---\n{data.to_yaml()}\n---\n\n{load}\n")
+
     def save_folder(
         self, path: str | Path, modules: Mapping[str, nn.Module] | None = None, *, overwrite: bool = False
     ) -> None:
@@ -138,7 +148,7 @@ class ComponentConfig(BaseModel):
 
         Files are written in place. ``config.json`` is removed first and written last, so a save that fails partway
         leaves a folder that does not load. Any ``<name>/model.safetensors`` not in ``modules`` is removed. A
-        ``README.md`` model card is written if the folder has none. Other files are left alone.
+        ``README.md`` from :meth:`generate_model_card` is written if the folder has none. Other files are left alone.
 
         :raises FileExistsError: If ``path`` already holds a ``config.json`` and ``overwrite`` is `False`.
         :raises ValueError: If a name is not a plain folder name or is ``config.json`` / ``README.md``.
@@ -155,6 +165,8 @@ class ComponentConfig(BaseModel):
                 raise ValueError(f"Module name {name!r} is taken by the export's own files.")
             if not isinstance(module, nn.Module):
                 raise TypeError(f"{name!r} is a {type(module).__name__}, not an nn.Module.")
+        card = out / "README.md"
+        new_card = None if card.exists() else self.generate_model_card()
         config = out / CONFIG_NAME
         if config.exists() and not overwrite:
             raise FileExistsError(f"{config} already exists. Use overwrite=True.")
@@ -168,10 +180,8 @@ class ComponentConfig(BaseModel):
         for name, module in modules.items():
             (out / name).mkdir(exist_ok=True)
             save_model(module, str(out / name / WEIGHTS_NAME))
-        if not (card := out / "README.md").exists():
-            tags = "".join(f"- {json.dumps(tag)}\n" for tag in ["modelbinder", *sorted(_types(document))])
-            load = "Load with `modelbinder.registry.ComponentConfig.load_folder(repo_id)`."
-            card.write_text(f"---\nlibrary_name: modelbinder\ntags:\n{tags}---\n\n{load}\n")
+        if new_card is not None:
+            new_card.save(card)
         config.write_text(json.dumps(document, indent=2))
 
     @classmethod
