@@ -5,7 +5,8 @@ model card. Weights go through ``safetensors.torch.save_model`` and ``load_model
 and stay tied in a module built tied. A folder reads back under the package versions that wrote it.
 
 Share one with ``huggingface_hub.HfApi``: ``create_repo(repo_id, exist_ok=True)``, then
-``upload_folder(repo_id=repo_id, folder_path=path)``; :func:`load_pretrained` takes the repo id.
+``upload_folder(repo_id=repo_id, folder_path=path)``. Pass the repo ID to
+:meth:`~modelbinder.registry.ComponentConfig.load_pretrained` to read the config.
 """
 
 from __future__ import annotations
@@ -15,15 +16,15 @@ import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, overload
+from typing import Any
 
 from huggingface_hub import snapshot_download
 from safetensors.torch import load_model, save_model
 from torch import nn
 
-from modelbinder.registry import Component
+from modelbinder.registry import ComponentConfig
 
-__all__ = ["save_pretrained", "load_pretrained", "load_module"]
+__all__ = ["save_pretrained", "load_module"]
 
 CONFIG_NAME = "config.json"
 WEIGHTS_NAME = "model.safetensors"
@@ -31,14 +32,14 @@ WEIGHTS_NAME = "model.safetensors"
 
 def save_pretrained(
     path: str | Path,
-    spec: Component,
+    spec: ComponentConfig,
     modules: Mapping[str, nn.Module] | None = None,
     *,
     overwrite: bool = False,
 ) -> None:
     """Writes ``spec`` and the weights of each named module (e.g. ``{"module": model.module}``) to the folder ``path``.
 
-    The weights are written to a temporary folder first, so a failure leaves an earlier save intact.
+    All weights are serialized to a temporary folder before the destination is updated.
 
     :raises FileExistsError: If ``path`` already holds a spec and ``overwrite`` is `False`.
     :raises ValueError: If a name is not a plain folder name, or safetensors cannot write a module's weights.
@@ -71,30 +72,14 @@ def save_pretrained(
     (out / "README.md").write_text(_model_card(document))
 
 
-@overload
-def load_pretrained(path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Component, Path]: ...
-@overload
-def load_pretrained[C: Component](
-    path_or_repo_id: str | Path, cls: type[C], *, revision: str | None = None
-) -> tuple[C, Path]: ...
-def load_pretrained(
-    path_or_repo_id: str | Path, cls: type[Component] = Component, *, revision: str | None = None
-) -> tuple[Component, Path]:
-    """The spec saved in a local folder, or in a Hub repo (``"org/name"``), and the local folder holding it.
-
-    Build the modules from the spec, then fill each with :func:`load_module`.
-
-    :raises TypeError: If the spec is not a ``cls``.
-    """
+def _read_spec(path_or_repo_id: str | Path, *, revision: str | None) -> tuple[Mapping[str, object], Path]:
+    """Read the spec document from a local folder or a Hub snapshot."""
     src = Path(path_or_repo_id)
     if not src.is_dir():
         if isinstance(path_or_repo_id, Path) or src.exists() or str(path_or_repo_id).startswith((".", "/", "~")):
             raise FileNotFoundError(f"No saved folder at {src}.")
         src = Path(snapshot_download(str(path_or_repo_id), revision=revision))
-    spec = Component.from_spec(json.loads((src / CONFIG_NAME).read_text()))
-    if not isinstance(spec, cls):
-        raise TypeError(f"{path_or_repo_id} holds a {type(spec).__name__}, not a {cls.__name__}.")
-    return spec, src
+    return json.loads((src / CONFIG_NAME).read_text()), src
 
 
 def load_module(module: nn.Module, folder: str | Path, name: str = "module", *, strict: bool = True) -> nn.Module:
@@ -112,7 +97,7 @@ def load_module(module: nn.Module, folder: str | Path, name: str = "module", *, 
 
 def _model_card(document: Mapping[str, Any]) -> str:
     tags = "\n".join(f"- {json.dumps(tag)}" for tag in ["modelbinder", *sorted(_types(document))])
-    return f"---\nlibrary_name: modelbinder\ntags:\n{tags}\n---\n\nLoad with `modelbinder.pretrained.load_pretrained(repo_id)`.\n"
+    return f"---\nlibrary_name: modelbinder\ntags:\n{tags}\n---\n\nLoad with `modelbinder.registry.ComponentConfig.load_pretrained(repo_id)`.\n"
 
 
 def _types(value: Any) -> set[str]:

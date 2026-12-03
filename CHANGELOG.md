@@ -20,19 +20,20 @@ and this project adheres to [Semantic Versioning][].
   from a newer version raises, and an older one is validated with its version in the validation context as
   `"spec_version"`, so a `model_validator(mode="before")` can convert its fields. Specs without a version, as 0.2.0
   wrote them, read as version 1. `version` is reserved like `type`
-- `load_pretrained(path, cls)` raises `TypeError` when the folder holds a spec that is not a `cls`, and the result is
-  typed as `cls`. The package ships `py.typed`
+- The package ships `py.typed`
 - Tutorial notebook: a linear regression saved and loaded, and renaming a field with and without reading older specs
 - `load_module(module, folder, name="module", strict=True)` loads one saved module's weights into a built module
   through `safetensors.torch.load_model`
 
 ### Changed
 
+- The base class is now `ComponentConfig`. Call `ComponentConfig.load_pretrained(path)` to load any registered config,
+  or call it on a config family to require that family and get a typed result.
 - Breaking: `save_pretrained(path, spec, modules)` takes modules (`{"module": model.module}`) instead of state dicts
   and writes each with `safetensors.torch.save_model` (with `format: pt`), so tied weights are written once instead
-  of refused. `load_pretrained` returns `(spec, folder)` instead of `(spec, states)`; build the modules from the
-  spec and fill each with `load_module`. Weights are written to a temporary folder first, so a failed save leaves
-  an earlier one intact
+  of refused. The `load_pretrained` class method returns `(spec, folder)` instead of `(spec, states)`. Build the
+  modules from the spec and fill them with `load_module`. Weight serialization finishes in a staging folder
+  before the destination is updated
 - Breaking: a type id is `"<package>.<name>"`, namespaced by the top-level package of the module that registers it
   (`@component("sckitflow.model")` in `sckitflow`); `@component` raises otherwise. Classes defined in `__main__`
   may use any namespace. Rename un-namespaced ids such as `"model"`; folders saved under the old ids no longer load

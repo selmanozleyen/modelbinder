@@ -6,7 +6,8 @@
 [badge-tests]: https://img.shields.io/github/actions/workflow/status/theislab/modelbinder/test.yaml?branch=main
 [badge-docs]: https://app.readthedocs.org/projects/modelbinder/badge/
 
-Portable component specs (`@component`, on pydantic) and `save_pretrained` / `load_pretrained` in the Hugging Face Hub layout.
+Portable component configs with `ComponentConfig` and `@component`, plus pretrained weights in the Hugging Face Hub layout.
+Use `save_pretrained` to write an export and `ModelConfig.load_pretrained` to read it with your package’s config type.
 
 ## Getting started
 

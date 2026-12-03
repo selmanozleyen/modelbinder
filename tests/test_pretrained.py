@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import pytest
 import torch
+from pydantic import ValidationError
 from torch import nn
 
-from modelbinder.pretrained import load_module, load_pretrained, save_pretrained
-from modelbinder.registry import Component, component
+from modelbinder import pretrained
+from modelbinder.pretrained import load_module, save_pretrained
+from modelbinder.registry import ComponentConfig, component
 
 
 @component("tests.pretrained.head")
-class _Head(Component):
+class _Head(ComponentConfig):
     width: int = 2
 
 
 @component("tests.pretrained.model")
-class _Model(Component):
+class _Model(ComponentConfig):
     head: _Head = _Head()
     depth: int = 1
 
@@ -38,7 +40,7 @@ def test_round_trips_spec_and_modules(tmp_path):
     spec, linear = _Model(depth=3), nn.Linear(3, 2)
     save_pretrained(tmp_path, spec, {"module": linear})
 
-    loaded, folder = load_pretrained(tmp_path)
+    loaded, folder = ComponentConfig.load_pretrained(tmp_path)
     assert loaded == spec and folder == tmp_path
     assert _equal(load_module(nn.Linear(3, 2), folder), linear)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["README.md", "config.json", "module"]
@@ -46,9 +48,20 @@ def test_round_trips_spec_and_modules(tmp_path):
 
 def test_loads_as_the_expected_family(tmp_path):
     save_pretrained(tmp_path, _Model())
-    assert load_pretrained(tmp_path, _Model)[0] == _Model()
-    with pytest.raises(TypeError, match=r"holds a _Model, not a _Head"):
-        load_pretrained(tmp_path, _Head)
+    assert _Model.load_pretrained(tmp_path)[0] == _Model()
+    with pytest.raises(ValidationError, match="is not a _Head"):
+        _Head.load_pretrained(tmp_path)
+
+
+def test_loads_a_hub_snapshot_at_the_requested_revision(tmp_path, monkeypatch):
+    save_pretrained(tmp_path, _Model())
+
+    def snapshot_download(repo_id, *, revision):
+        assert (repo_id, revision) == ("org/model", "test-revision")
+        return str(tmp_path)
+
+    monkeypatch.setattr(pretrained, "snapshot_download", snapshot_download)
+    assert _Model.load_pretrained("org/model", revision="test-revision") == (_Model(), tmp_path)
 
 
 def test_tied_weights_are_written_once_and_stay_tied(tmp_path):
@@ -92,7 +105,7 @@ def test_overwrite_drops_modules_of_the_earlier_save(tmp_path):
 def test_a_missing_local_folder_is_not_sent_to_the_hub(tmp_path):
     for missing in (tmp_path / "nope", "./nope", "/nope"):
         with pytest.raises(FileNotFoundError, match="No saved folder"):
-            load_pretrained(missing)
+            ComponentConfig.load_pretrained(missing)
 
 
 def test_leaves_a_folder_it_did_not_save_alone(tmp_path):
@@ -123,7 +136,7 @@ def test_a_bad_save_leaves_the_earlier_save_intact(tmp_path, modules, error):
     save_pretrained(tmp_path, _Model(depth=2), {"module": linear})
     with pytest.raises(error):
         save_pretrained(tmp_path, _Model(depth=3), modules, overwrite=True)
-    spec, folder = load_pretrained(tmp_path)
+    spec, folder = ComponentConfig.load_pretrained(tmp_path)
     assert spec == _Model(depth=2)
     assert _equal(load_module(nn.Linear(1, 1), folder), linear)
     assert not (tmp_path.parent / "escape").exists()

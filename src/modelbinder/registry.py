@@ -1,6 +1,6 @@
 """The component registry and portable specs for modelbinder, on pydantic.
 
-A :class:`Component` is a frozen pydantic model, registered under a stable ``type_id`` with :func:`component`.
+A :class:`ComponentConfig` is a frozen pydantic model, registered under a stable ``type_id`` with :func:`component`.
 A type id is namespaced by the top-level package that registers it, e.g. ``"sckitflow.model"``. A package makes its
 components loadable before it is imported by naming, in the ``modelbinder.components`` entry-point group, the module
 that registers them, under its namespace::
@@ -16,14 +16,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from importlib.metadata import entry_points
+from pathlib import Path
 from typing import Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, model_serializer, model_validator
 from pydantic_core import PydanticSerializationError
 
-__all__ = ["Component", "PortabilityError", "component"]
+__all__ = ["ComponentConfig", "PortabilityError", "component"]
 
-_REGISTRY: dict[str, type[Component]] = {}
+_REGISTRY: dict[str, type[ComponentConfig]] = {}
 ENTRY_POINT_GROUP = "modelbinder.components"
 SPEC_VERSION = "spec_version"
 _SPEC_FIELDS = "modelbinder.spec_fields"
@@ -34,7 +35,7 @@ class PortabilityError(Exception):
     """Raised when a config holds something a spec cannot, e.g. a live object."""
 
 
-class Component(BaseModel):
+class ComponentConfig(BaseModel):
     """Base for every portable config. Register a concrete one with :func:`component`.
 
     A subclass left unregistered is a family base, usable as the expected family in :meth:`from_spec` and as
@@ -116,8 +117,23 @@ class Component(BaseModel):
             raise ValueError("A spec is a mapping with a 'type'.")
         return cls.model_validate(spec)
 
+    @classmethod
+    def load_pretrained(cls, path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Self, Path]:
+        """Read a config of this family and return it with the local folder containing it.
 
-def _discover(type_id: str) -> type[Component]:
+        Pass a local folder or a Hugging Face Hub repo ID (``"org/name"``). For a Hub repo,
+        ``revision`` selects the snapshot. Build any modules from the config, then restore their
+        weights with :func:`modelbinder.pretrained.load_module`.
+
+        :raises pydantic.ValidationError: If the saved config is outside this family.
+        """
+        from modelbinder.pretrained import _read_spec
+
+        spec, folder = _read_spec(path_or_repo_id, revision=revision)
+        return cls.from_spec(spec), folder
+
+
+def _discover(type_id: str) -> type[ComponentConfig]:
     """Import the module an installed package registered for ``type_id``'s namespace, then look ``type_id`` up.
 
     Only modules named in the ``modelbinder.components`` entry points are imported, never a path from a spec.
@@ -133,15 +149,15 @@ def _discover(type_id: str) -> type[Component]:
     )
 
 
-def component[C: Component](type_id: str, *, version: int = 1) -> Callable[[type[C]], type[C]]:
-    """Register a `Component` subclass under ``type_id``, the stable name its specs carry.
+def component[C: ComponentConfig](type_id: str, *, version: int = 1) -> Callable[[type[C]], type[C]]:
+    """Register a `ComponentConfig` subclass under ``type_id``, the stable name its specs carry.
 
     ``type_id`` is ``"<package>.<name>"``, where ``<package>`` is the top-level package of the class's module (any
     namespace is allowed in ``__main__``, e.g. a notebook). Specs are written at ``version``, and an install that
     registers an older one refuses them. Bump it when the fields change. A spec written at an older version is
     validated with that version in the validation context under ``"spec_version"``, so a
     ``model_validator(mode="before")`` can convert its fields. A current spec, or a config built in code, has none.
-    Read an older spec with :meth:`Component.from_spec`; the constructor refuses it.
+    Read an older spec with :meth:`ComponentConfig.from_spec`; the constructor refuses it.
     """
     if not isinstance(type_id, str) or not type_id:
         raise TypeError("type_id must be a non-empty string.")
@@ -149,8 +165,8 @@ def component[C: Component](type_id: str, *, version: int = 1) -> Callable[[type
         raise TypeError("version must be a positive integer.")
 
     def register(cls: type[C]) -> type[C]:
-        if not (isinstance(cls, type) and issubclass(cls, Component)):
-            raise TypeError(f"@component needs a Component subclass, got {cls!r}.")
+        if not (isinstance(cls, type) and issubclass(cls, ComponentConfig)):
+            raise TypeError(f"@component needs a ComponentConfig subclass, got {cls!r}.")
         package = cls.__module__.partition(".")[0]
         namespace, dot, name = type_id.partition(".")
         if not (dot and name) or (namespace != package and package != "__main__"):
