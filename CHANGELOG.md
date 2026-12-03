@@ -20,19 +20,16 @@ and this project adheres to [Semantic Versioning][].
   from a newer version raises, and an older one goes through `Component.upgrade(fields, version)` first, which
   returns the fields unchanged unless a component overrides it. Specs without a version, as 0.2.0 wrote them,
   read as version 1. `version` is reserved like `type`
-
-- Tied weights save: names for the same tensor (same memory, offset, shape, strides and dtype) are written once,
-  as the alphabetically first name, with the others listed under the `modelbinder.aliases` safetensors metadata;
-  `load_pretrained` binds each alias to that tensor, so the state dict loads strictly. Files also carry
-  `format: pt`. Contiguous tensors that overlap without being the same tensor are refused; non-contiguous views are
-  written as their own copies, so e.g. the column splits of a fused QKV weight save. Conjugate and negative views
-  are resolved before writing. Ties recorded the way `safetensors.torch.save_model` and
-  `huggingface_hub.save_torch_state_dict` write them are bound on load too
-- Each state's file is built in memory before the folder is touched, so a tensor safetensors cannot write (e.g. on
-  the meta device) leaves an earlier save intact
+- `load_module(module, folder, name="module", strict=True)` loads one saved module's weights into a built module
+  through `safetensors.torch.load_model`
 
 ### Changed
 
+- Breaking: `save_pretrained(path, spec, modules)` takes modules (`{"module": model.module}`) instead of state dicts
+  and writes each with `safetensors.torch.save_model` (with `format: pt`), so tied weights are written once instead
+  of refused. `load_pretrained` returns `(spec, folder)` instead of `(spec, states)`; build the modules from the
+  spec and fill each with `load_module`. Weights are written to a temporary folder first, so a failed save leaves
+  an earlier one intact
 - Breaking: a type id is `"<package>.<name>"`, namespaced by the top-level package of the module that registers it
   (`@component("sckitflow.model")` in `sckitflow`); `@component` raises otherwise. Classes defined in `__main__`
   may use any namespace. Rename un-namespaced ids such as `"model"`; folders saved under the old ids no longer load
