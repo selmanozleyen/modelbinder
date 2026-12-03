@@ -16,7 +16,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from huggingface_hub import snapshot_download
 from safetensors.torch import load_model, save_model
 from torch import nn
 
@@ -73,18 +72,10 @@ def save_pretrained(
         file.unlink()
         if not any(file.parent.iterdir()):
             file.parent.rmdir()
-    (out / "README.md").write_text(_model_card(document))
+    tags = "".join(f"- {json.dumps(tag)}\n" for tag in ["modelbinder", *sorted(_types(document))])
+    load = "Load with `modelbinder.registry.ComponentConfig.load_pretrained(repo_id)`."
+    (out / "README.md").write_text(f"---\nlibrary_name: modelbinder\ntags:\n{tags}---\n\n{load}\n")
     config.write_text(json.dumps(document, indent=2))
-
-
-def _read_spec(path_or_repo_id: str | Path, *, revision: str | None) -> tuple[Mapping[str, object], Path]:
-    """Read the spec document from a local folder or a Hub snapshot."""
-    src = Path(path_or_repo_id).expanduser()
-    if not src.is_dir():
-        if isinstance(path_or_repo_id, Path) or src.exists() or str(path_or_repo_id).startswith((".", "/", "~")):
-            raise FileNotFoundError(f"No saved folder at {src}.")
-        src = Path(snapshot_download(str(path_or_repo_id), revision=revision))
-    return json.loads((src / CONFIG_NAME).read_text()), src
 
 
 def load_module(module: nn.Module, folder: str | Path, name: str = "module", *, strict: bool = True) -> nn.Module:
@@ -98,11 +89,6 @@ def load_module(module: nn.Module, folder: str | Path, name: str = "module", *, 
         raise FileNotFoundError(f"No weights named {name!r} in {folder}.")
     load_model(module, file, strict=strict)
     return module
-
-
-def _model_card(document: Mapping[str, Any]) -> str:
-    tags = "\n".join(f"- {json.dumps(tag)}" for tag in ["modelbinder", *sorted(_types(document))])
-    return f"---\nlibrary_name: modelbinder\ntags:\n{tags}\n---\n\nLoad with `modelbinder.registry.ComponentConfig.load_pretrained(repo_id)`.\n"
 
 
 def _types(value: Any) -> set[str]:

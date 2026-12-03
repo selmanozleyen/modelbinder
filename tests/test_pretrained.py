@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from safetensors import safe_open
 from torch import nn
 
-from modelbinder import pretrained
+from modelbinder import registry
 from modelbinder.pretrained import load_module, save_pretrained
 from modelbinder.registry import ComponentConfig, component
 
@@ -34,10 +34,6 @@ class _Tied(nn.Module):
         self.head.weight = self.emb.weight
 
 
-def _assert_same(a: nn.Module, b: nn.Module) -> None:
-    torch.testing.assert_close(a.state_dict(), b.state_dict(), rtol=0, atol=0)
-
-
 def _files(path: Path) -> dict[Path, bytes | None]:
     return {p.relative_to(path): p.read_bytes() if p.is_file() else None for p in path.rglob("*")}
 
@@ -48,7 +44,7 @@ def test_round_trips_spec_and_modules(tmp_path):
 
     loaded, folder = ComponentConfig.load_pretrained(tmp_path)
     assert loaded == spec and folder == tmp_path
-    _assert_same(load_module(nn.Linear(3, 2), folder), linear)
+    torch.testing.assert_close(load_module(nn.Linear(3, 2), folder).state_dict(), linear.state_dict(), rtol=0, atol=0)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["README.md", "config.json", "module"]
 
 
@@ -66,7 +62,7 @@ def test_loads_a_hub_snapshot_at_the_requested_revision(tmp_path, monkeypatch):
         assert (repo_id, revision) == ("org/model", "test-revision")
         return str(tmp_path)
 
-    monkeypatch.setattr(pretrained, "snapshot_download", snapshot_download)
+    monkeypatch.setattr(registry, "snapshot_download", snapshot_download)
     assert _Model.load_pretrained("org/model", revision="test-revision") == (_Model(), tmp_path)
 
 
@@ -75,7 +71,7 @@ def test_tied_weights_are_written_once_and_stay_tied(tmp_path):
     save_pretrained(tmp_path, _Model(), {"module": model})
     with safe_open(tmp_path / "module" / "model.safetensors", "pt") as f:
         assert len(list(f.keys())) == 1
-    _assert_same(load_module(_Tied(), tmp_path), model)
+    torch.testing.assert_close(load_module(_Tied(), tmp_path).state_dict(), model.state_dict(), rtol=0, atol=0)
 
 
 def test_loading_into_other_keys_fails_unless_not_strict(tmp_path):

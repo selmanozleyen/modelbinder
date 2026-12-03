@@ -15,11 +15,13 @@ older spec through :meth:`ComponentConfig.migrate_spec`, and an older install re
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any, ClassVar, Self
 
+from huggingface_hub import snapshot_download
 from pydantic import BaseModel, ConfigDict, ValidationInfo, model_serializer, model_validator
 from pydantic_core import PydanticSerializationError
 
@@ -136,10 +138,12 @@ class ComponentConfig(BaseModel):
         :raises pydantic_core.ValidationError: If the saved config is outside this family, names an unknown type, or
             fails to validate.
         """
-        from modelbinder.pretrained import _read_spec
-
-        spec, folder = _read_spec(path_or_repo_id, revision=revision)
-        return cls.from_spec(spec), folder
+        folder = Path(path_or_repo_id).expanduser()
+        if not folder.is_dir():
+            if isinstance(path_or_repo_id, Path) or folder.exists() or str(path_or_repo_id).startswith((".", "/", "~")):
+                raise FileNotFoundError(f"No saved folder at {folder}.")
+            folder = Path(snapshot_download(str(path_or_repo_id), revision=revision))
+        return cls.from_spec(json.loads((folder / "config.json").read_text())), folder
 
 
 def _discover(type_id: str) -> type[ComponentConfig]:
