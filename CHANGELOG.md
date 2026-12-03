@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning][].
 - `ComponentConfig.migrate_spec(fields, from_version=...)`: override it to convert an older spec's fields before
   validation. Nested configs migrate independently
 - `ComponentConfig.load_pretrained(path_or_repo_id, *, revision=None)` returns `(config, folder)`. Called on a config
-  family, it requires that family and is typed as it. A local path may start with `~`
+  family, it requires that family and is typed as it
 - `load_module(module, folder, name="module", *, strict=True)` loads one saved module's weights into a built module
   through `safetensors.torch.load_model`
 - The package ships `py.typed`
@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning][].
   and writes each with `safetensors.torch.save_model` (with `format: pt`), so tied weights are written once instead
   of refused. A save stages its files in `.<name>.modelbinder-save` next to the export and rolls back if publishing
   raises; if a rollback fails, the earlier files stay there. While that directory exists, saves to the same path
-  raise `FileExistsError`. Module names `config.json` and `README.md` are refused
+  raise `FileExistsError`. Module names `config.json` and `README.md` are refused. Both `save_pretrained` and `load_pretrained` expand a leading `~`
 - Breaking: a type id is `"<package>.<name>"`, namespaced by the top-level package of the module that registers it
   (`@component("sckitflow.model")` in `sckitflow`); `@component` raises otherwise. Classes defined in `__main__`
   may use any namespace. Rename un-namespaced ids such as `"model"`; folders saved under the old ids no longer load

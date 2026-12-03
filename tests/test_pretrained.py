@@ -146,7 +146,7 @@ def test_concurrent_save_cannot_replace_the_same_export(tmp_path, monkeypatch):
 
 def test_a_home_relative_folder_is_expanded(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    save_pretrained(tmp_path / "exp", _Model())
+    save_pretrained("~/exp", _Model())
     assert _Model.load_pretrained("~/exp") == (_Model(), tmp_path / "exp")
 
 

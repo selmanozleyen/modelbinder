@@ -50,7 +50,7 @@ def save_pretrained(
     :raises TypeError: If a value is not an ``nn.Module``.
     :raises modelbinder.registry.PortabilityError: If the spec holds a live object.
     """
-    out = Path(path).resolve()
+    out = Path(path).expanduser().resolve()
     document = spec.to_spec()
     modules = {} if modules is None else dict(modules)
     for name, module in modules.items():
