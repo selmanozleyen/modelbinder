@@ -1,7 +1,7 @@
 """The component registry and portable specs for modelbinder, on pydantic.
 
 A :class:`Component` is a frozen pydantic model, registered under a stable ``type_id`` with :func:`component`.
-A spec is ``{"type": type_id, **fields}``, plain JSON. Packages built on modelbinder subclass it, so a family stays
+A spec is ``{"type": type_id, "version": n, **fields}``, plain JSON. Packages built on modelbinder subclass it, so a family stays
 open: a spec's ``type`` picks the registered class, wherever a field names the family base.
 """
 
@@ -34,6 +34,16 @@ class Component(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False, polymorphic_serialization=True)
 
     __type_id__: ClassVar[str | None] = None
+    __version__: ClassVar[int] = 1
+
+    @classmethod
+    def upgrade(cls, fields: dict[str, Any], version: int) -> dict[str, Any]:
+        """Turn the fields of a spec written at an older ``version`` into the current ones.
+
+        The default returns them unchanged, which is enough when a version only added fields with defaults.
+        Override it to rename, drop or convert fields.
+        """
+        return fields
 
     @model_validator(mode="wrap")
     @classmethod
@@ -43,8 +53,8 @@ class Component(BaseModel):
             raise ValueError(f"{cls.__name__} is a family base; give a spec with a 'type', or a member.")
         if not (isinstance(value, Mapping) and "type" in value):
             return handler(value)
-        type_id = value["type"]
-        fields = {k: v for k, v in value.items() if k != "type"}
+        type_id, version = value["type"], value.get("version", 1)  # specs from before 0.3 have no version
+        fields = {k: v for k, v in value.items() if k not in ("type", "version")}
         if not isinstance(type_id, str):
             raise ValueError(f"A spec's type is a string, got {type_id!r}.")
         target = _REGISTRY.get(type_id)
@@ -52,13 +62,22 @@ class Component(BaseModel):
             raise ValueError(f"Unknown type {type_id!r}; registered: {sorted(_REGISTRY)}.")
         if not issubclass(target, cls):
             raise ValueError(f"type {type_id!r} ({target.__name__}) is not a {cls.__name__}.")
+        if type(version) is not int or version < 1:
+            raise ValueError(f"A spec's version is a positive integer, got {version!r}.")
+        if version > target.__version__:
+            raise ValueError(
+                f"{type_id!r} spec has version {version}, newer than the {target.__version__} this install reads; "
+                f"upgrade the package that registers it."
+            )
+        if version < target.__version__:
+            fields = target.upgrade(fields, version)
         return handler(fields) if target is cls else target.model_validate(fields, context=info.context)  # pyright: ignore[reportReturnType]
 
     @model_serializer(mode="wrap")
     def _tag(self, handler: Callable[[Self], dict[str, Any]]) -> dict[str, Any]:
         if _REGISTRY.get(self.__type_id__ or "") is not type(self):  # e.g. a subclass of a registered config
             raise TypeError(f"{type(self).__name__} is not registered; decorate it with @component(type_id).")
-        return {"type": self.__type_id__, **handler(self)}
+        return {"type": self.__type_id__, "version": self.__version__, **handler(self)}
 
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
         """As pydantic's, but ``update`` is validated; pydantic's skips validation."""
@@ -89,20 +108,26 @@ class Component(BaseModel):
         return cls.model_validate(spec)
 
 
-def component[C: Component](type_id: str) -> Callable[[type[C]], type[C]]:
-    """Register a `Component` subclass under ``type_id``, the stable name its specs carry."""
+def component[C: Component](type_id: str, *, version: int = 1) -> Callable[[type[C]], type[C]]:
+    """Register a `Component` subclass under ``type_id``, the stable name its specs carry.
+
+    Specs are written at ``version``. Bump it when the fields change in a way an older spec does not parse into,
+    and override :meth:`Component.upgrade` to convert older specs.
+    """
     if not isinstance(type_id, str) or not type_id:
         raise TypeError("type_id must be a non-empty string.")
+    if type(version) is not int or version < 1:
+        raise TypeError("version must be a positive integer.")
 
     def register(cls: type[C]) -> type[C]:
         if not (isinstance(cls, type) and issubclass(cls, Component)):
             raise TypeError(f"@component needs a Component subclass, got {cls!r}.")
-        if "type" in cls.model_fields:
-            raise TypeError(f"{cls.__name__}: 'type' is reserved for the spec.")
+        if reserved := {"type", "version"} & cls.model_fields.keys():
+            raise TypeError(f"{cls.__name__}: {sorted(reserved)} are reserved for the spec.")
         existing = _REGISTRY.get(type_id)
         if existing is not None and existing is not cls:
             raise ValueError(f"type_id {type_id!r} already registered to {existing.__name__}.")
-        cls.__type_id__ = type_id
+        cls.__type_id__, cls.__version__ = type_id, version
         _REGISTRY[type_id] = cls
         return cls
 

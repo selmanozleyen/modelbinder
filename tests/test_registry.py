@@ -18,7 +18,7 @@ class _Widget(Component):
 
 def test_round_trips_through_a_json_spec():
     spec = _Widget(width=5).to_spec()
-    assert spec == {"type": "test.widget", "width": 5}
+    assert spec == {"type": "test.widget", "version": 1, "width": 5}
     assert Component.from_spec(json.loads(json.dumps(spec))) == _Widget(width=5)
 
 
@@ -86,6 +86,7 @@ def test_a_family_field_keeps_each_members_class_and_fields():
     spec = config.to_spec()
     assert spec["by_key"]["a"] == {
         "type": "test.one_hot",
+        "version": 1,
         "categories": ["x"],
     }  # not cut to the base's fields
     assert Component.from_spec(json.loads(json.dumps(spec))) == config
@@ -135,12 +136,10 @@ def test_an_unregistered_subclass_has_no_spec():
             config.to_spec()
 
 
-def test_type_is_reserved():
+@pytest.mark.parametrize("name", ["type", "version"])
+def test_type_and_version_are_reserved(name):
     with pytest.raises(TypeError, match="reserved"):
-
-        @component("test.reserved")
-        class _Reserved(Component):
-            type: str = "x"
+        component(f"test.reserved_{name}")(type("_Reserved", (Component,), {"__annotations__": {name: str}, name: "x"}))
 
 
 def test_type_ids_are_unique():
@@ -149,3 +148,38 @@ def test_type_ids_are_unique():
         @component("test.widget")
         class _Again(Component):
             pass
+
+
+@component("test.renamed", version=3)
+class _Renamed(Component):
+    """v1 had ``size``; v2 renamed it ``width``; v3 added ``depth`` with a default."""
+
+    width: int
+    depth: int = 1
+
+    @classmethod
+    def upgrade(cls, fields, version):
+        if version == 1:
+            fields = {"width" if k == "size" else k: v for k, v in fields.items()}
+        return fields
+
+
+def test_specs_carry_their_version_and_older_ones_upgrade():
+    assert _Renamed(width=2).to_spec() == {"type": "test.renamed", "version": 3, "width": 2, "depth": 1}
+    assert Component.from_spec({"type": "test.renamed", "version": 1, "size": 2}) == _Renamed(width=2)
+    assert Component.from_spec({"type": "test.renamed", "version": 2, "width": 2}) == _Renamed(width=2)
+
+
+def test_a_spec_without_a_version_reads_as_version_1():
+    assert Component.from_spec({"type": "test.renamed", "size": 4}) == _Renamed(width=4)
+    assert Component.from_spec({"type": "test.widget", "width": 4}) == _Widget(width=4)
+
+
+@pytest.mark.parametrize(
+    ("version", "match"),
+    [(4, "newer than the 3"), (0, "positive integer"), (True, "positive integer"), ("2", "positive integer")],
+    ids=["newer", "zero", "bool", "string"],
+)
+def test_bad_versions_are_rejected(version, match):
+    with pytest.raises(ValidationError, match=match):
+        Component.from_spec({"type": "test.renamed", "version": version, "width": 2})

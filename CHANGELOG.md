@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning][].
 
 ## [Unreleased]
 
+### Added
+
+- Specs carry a `"version"` again (dropped in scfit before 0.1): `@component(type_id, version=n)` writes it, a spec
+  from a newer version raises, and an older one goes through `Component.upgrade(fields, version)` first, which
+  returns the fields unchanged unless a component overrides it. Specs without a version, as 0.2.0 wrote them,
+  read as version 1. `version` is reserved like `type`
+
 ## [0.2.0] - 2026-11-26
 
 ### Removed
