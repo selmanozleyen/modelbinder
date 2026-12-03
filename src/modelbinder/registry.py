@@ -25,6 +25,9 @@ __all__ = ["Component", "PortabilityError", "component"]
 
 _REGISTRY: dict[str, type[Component]] = {}
 ENTRY_POINT_GROUP = "modelbinder.components"
+SPEC_VERSION = "spec_version"
+_SPEC_FIELDS = "modelbinder.spec_fields"
+_SPEC_KEYS = (SPEC_VERSION, _SPEC_FIELDS)
 
 
 class PortabilityError(Exception):
@@ -52,6 +55,9 @@ class Component(BaseModel):
         if isinstance(value, Mapping) and "type" not in value and cls.__type_id__ is None:
             raise ValueError(f"{cls.__name__} is a family base; give a spec with a 'type', or a member.")
         if not (isinstance(value, Mapping) and "type" in value):
+            context = info.context or {}
+            if SPEC_VERSION in context and value is not context.get(_SPEC_FIELDS):  # nested in a spec, without a type
+                return cls.model_validate(value, context={k: v for k, v in context.items() if k not in _SPEC_KEYS})
             return handler(value)
         type_id, version = value["type"], value.get("version", 1)  # specs from before 0.3 have no version
         fields = {k: v for k, v in value.items() if k not in ("type", "version")}
@@ -67,7 +73,14 @@ class Component(BaseModel):
                 f"{type_id!r} spec has version {version}, newer than the {target.__version__} this install reads; "
                 f"upgrade the package that registers it."
             )
-        return handler(fields) if target is cls else target.model_validate(fields, context=info.context)  # pyright: ignore[reportReturnType]
+        context = info.context
+        if version < target.__version__:
+            context = {**(context or {}), SPEC_VERSION: version, _SPEC_FIELDS: fields}
+        if target is not cls:
+            return target.model_validate(fields, context=context)  # pyright: ignore[reportReturnType]
+        if context is not info.context:  # the handler keeps the outer context, so read the old fields once first
+            fields = dict(target.model_validate(fields, context=context))
+        return handler(fields)  # fills ``self`` when called from ``__init__``
 
     @model_serializer(mode="wrap")
     def _tag(self, handler: Callable[[Self], dict[str, Any]]) -> dict[str, Any]:
@@ -125,7 +138,9 @@ def component[C: Component](type_id: str, *, version: int = 1) -> Callable[[type
 
     ``type_id`` is ``"<package>.<name>"``, where ``<package>`` is the top-level package of the class's module (any
     namespace is allowed in ``__main__``, e.g. a notebook). Specs are written at ``version``, and an install that
-    registers an older one refuses them. Bump it when the fields change.
+    registers an older one refuses them. Bump it when the fields change. A spec written at an older version is
+    validated with that version in the validation context under ``"spec_version"``, so a
+    ``model_validator(mode="before")`` can convert its fields. A current spec, or a config built in code, has none.
     """
     if not isinstance(type_id, str) or not type_id:
         raise TypeError("type_id must be a non-empty string.")

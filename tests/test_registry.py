@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 import pytest
-from pydantic import ValidationError, model_validator
+from pydantic import ValidationError, ValidationInfo, model_validator
 
 from modelbinder.registry import Component, PortabilityError, component
 
@@ -166,6 +166,38 @@ def test_specs_carry_their_version_and_older_ones_parse_as_is():
 def test_a_spec_without_a_version_reads_as_version_1():
     assert Component.from_spec({"type": "tests.versioned", "width": 4}) == _Versioned(width=4)
     assert Component.from_spec({"type": "tests.widget", "width": 4}) == _Widget(width=4)
+
+
+@component("tests.renamed", version=2)
+class _Renamed(Component):
+    """v1 called ``width`` ``size``."""
+
+    width: int
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rename(cls, fields: Any, info: ValidationInfo) -> Any:
+        if (info.context or {}).get("spec_version") == 1:
+            fields = {"width" if k == "size" else k: v for k, v in fields.items()}
+        return fields
+
+
+@component("tests.renamed_holder", version=3)
+class _RenamedHolder(Component):
+    inner: _Renamed
+
+
+def test_validators_see_the_version_of_the_spec_being_read():
+    v1 = {"type": "tests.renamed", "version": 1, "size": 2}
+    assert Component.from_spec(v1) == _Renamed.from_spec(v1) == _Renamed(**v1) == _Renamed(width=2)
+    with pytest.raises(ValidationError, match="size"):
+        Component.from_spec({**v1, "version": 2})
+    with pytest.raises(ValidationError, match="size"):
+        _Renamed(size=2)
+    holder = {"type": "tests.renamed_holder", "version": 1}
+    assert Component.from_spec({**holder, "inner": v1}) == _RenamedHolder(inner=_Renamed(width=2))
+    with pytest.raises(ValidationError, match="size"):  # an untyped nested config is not read at its parent's version
+        Component.from_spec({**holder, "inner": {"size": 2}})
 
 
 @pytest.mark.parametrize(
