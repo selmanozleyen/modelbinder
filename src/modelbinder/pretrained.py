@@ -1,7 +1,8 @@
 """Save and load a spec with its weights, in the Hugging Face Hub layout.
 
 A folder holds ``config.json`` (the spec), one ``<name>/model.safetensors`` per state and a ``README.md``
-model card. A folder reads back under the package versions that wrote it.
+model card. Tied weights (several names for one tensor) are written once and come back as one tensor under every
+name, so a state dict loads strictly. A folder reads back under the package versions that wrote it.
 
 Share one with ``huggingface_hub.HfApi``: ``create_repo(repo_id, exist_ok=True)``, then
 ``upload_folder(repo_id=repo_id, folder_path=path)``; :func:`load_pretrained` takes the repo id.
@@ -10,12 +11,14 @@ Share one with ``huggingface_hub.HfApi``: ``create_repo(repo_id, exist_ok=True)`
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import torch
 from huggingface_hub import snapshot_download
+from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
 from modelbinder.registry import Component
@@ -24,6 +27,7 @@ __all__ = ["save_pretrained", "load_pretrained"]
 
 CONFIG_NAME = "config.json"
 WEIGHTS_NAME = "model.safetensors"
+ALIASES_KEY = "modelbinder.aliases"  # safetensors metadata: JSON {alias: name written}
 
 
 def save_pretrained(
@@ -35,10 +39,12 @@ def save_pretrained(
 ) -> None:
     """Writes ``spec`` and each named state (e.g. ``{"module": module.state_dict()}``) to the folder ``path``.
 
-    Everything is checked before the folder is touched. Tensors sharing memory (tied weights) are refused.
+    Everything is checked before the folder is touched. Names for the same tensor (tied weights: same memory, offset,
+    shape, strides and dtype) are written once, as the alphabetically first name, and the others recorded as aliases.
+    Tensors that only partly overlap in memory are refused.
 
     :raises FileExistsError: If ``path`` already holds a spec and ``overwrite`` is `False`.
-    :raises ValueError: If a state name is not a plain folder name, or a state ties tensors.
+    :raises ValueError: If a state name is not a plain folder name, or two of its tensors partly overlap.
     :raises modelbinder.registry.PortabilityError: If the spec holds a live object.
     """
     out = Path(path)
@@ -53,7 +59,9 @@ def save_pretrained(
     (out / CONFIG_NAME).write_text(json.dumps(document, indent=2))
     for name, state in tensors.items():
         (out / name).mkdir(exist_ok=True)
-        save_file(state, out / name / WEIGHTS_NAME)
+        written, aliases = state
+        metadata = {"format": "pt"} | ({ALIASES_KEY: json.dumps(aliases)} if aliases else {})
+        save_file(written, out / name / WEIGHTS_NAME, metadata=metadata)
     (out / "README.md").write_text(_model_card(document))
 
 
@@ -67,19 +75,59 @@ def load_pretrained(
             raise FileNotFoundError(f"No saved folder at {src}.")
         src = Path(snapshot_download(str(path_or_repo_id), revision=revision))
     spec = Component.from_spec(json.loads((src / CONFIG_NAME).read_text()))
-    return spec, {f.parent.name: load_file(f) for f in src.glob(f"*/{WEIGHTS_NAME}")}
+    return spec, {f.parent.name: _load_state(f) for f in src.glob(f"*/{WEIGHTS_NAME}")}
 
 
-def _checked(name: str, state: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    """``state`` as contiguous tensors, after checking it can be written under ``name``."""
+def _load_state(file: Path) -> dict[str, torch.Tensor]:
+    """The tensors in ``file``, each alias bound to the tensor it names."""
+    state = load_file(file)
+    with safe_open(file, "pt") as f:
+        aliases = json.loads((f.metadata() or {}).get(ALIASES_KEY, "{}"))
+    for alias, name in aliases.items():
+        if alias in state or name not in state:
+            raise ValueError(f"{file}: alias {alias!r} -> {name!r} does not match the tensors stored.")
+        state[alias] = state[name]
+    return state
+
+
+def _checked(name: str, state: Mapping[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], dict[str, str]]:
+    """The tensors of ``state`` to write, contiguous, and ``{alias: name written}`` for its tied names."""
     if name in ("", ".", "..") or Path(name).name != name:
         raise ValueError(f"State name {name!r} is not a plain folder name.")
     if not all(isinstance(v, torch.Tensor) for v in state.values()):
         raise TypeError(f"State {name!r} holds values that are not tensors.")
-    storages = [v.untyped_storage().data_ptr() for v in state.values() if v.numel()]
-    if len(storages) != len(set(storages)):
-        raise ValueError(f"State {name!r} ties tensors (shared memory), which safetensors cannot store.")
-    return {k: v.contiguous() for k, v in state.items()}
+    written: dict[str, torch.Tensor] = {}
+    aliases: dict[str, str] = {}
+    by_storage: dict[tuple[torch.device, int], list[str]] = defaultdict(list)
+    for key in sorted(state):
+        if state[key].numel():
+            by_storage[state[key].device, state[key].untyped_storage().data_ptr()].append(key)
+        else:
+            written[key] = state[key]
+    for keys in by_storage.values():
+        first: dict[tuple, str] = {}  # one view of the storage -> the first name holding it
+        spans = []
+        for key in keys:
+            t = state[key]
+            view = (t.dtype, t.storage_offset(), tuple(t.shape), t.stride())
+            if view in first:
+                aliases[key] = first[view]
+                continue
+            first[view] = written_key = key
+            written[written_key] = t
+            start = t.storage_offset() * t.element_size()
+            extent = 1 + sum((n - 1) * st for n, st in zip(t.shape, t.stride(), strict=True))
+            spans.append((start, start + extent * t.element_size(), key))
+        spans.sort()
+        end, last = -1, None
+        for start, stop, key in spans:
+            if start < end:
+                raise ValueError(
+                    f"State {name!r}: {last!r} and {key!r} partly overlap in memory, which cannot be saved."
+                )
+            if stop > end:
+                end, last = stop, key
+    return {k: v.contiguous() for k, v in written.items()}, aliases
 
 
 def _model_card(document: Mapping[str, Any]) -> str:

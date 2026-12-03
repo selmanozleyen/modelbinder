@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning][].
   returns the fields unchanged unless a component overrides it. Specs without a version, as 0.2.0 wrote them,
   read as version 1. `version` is reserved like `type`
 
+- Tied weights save: names for the same tensor (same memory, offset, shape, strides and dtype) are written once,
+  as the alphabetically first name, with the others listed under the `modelbinder.aliases` safetensors metadata;
+  `load_pretrained` binds each alias to that tensor, so the state dict loads strictly. Files also carry
+  `format: pt`. Tensors that only partly overlap are still refused
+
 ### Changed
 
 - Breaking: a type id is `"<package>.<name>"`, namespaced by the top-level package of the module that registers it

@@ -70,9 +70,9 @@ def test_leaves_a_folder_it_did_not_save_alone(tmp_path):
         ({"../escape": {"w": torch.zeros(1)}}, ValueError),
         ({"a/b": {"w": torch.zeros(1)}}, ValueError),
         ({"module": {"w": 1}}, TypeError),
-        ({"module": {"a": (w := torch.zeros(2)), "b": w}}, ValueError),
+        ({"module": {"a": (w := torch.zeros(4)), "b": w[1:3]}}, ValueError),
     ],
-    ids=["escaping_name", "nested_name", "not_a_tensor", "tied"],
+    ids=["escaping_name", "nested_name", "not_a_tensor", "partly_overlapping"],
 )
 def test_a_bad_state_leaves_the_earlier_save_intact(tmp_path, states, error):
     save_pretrained(tmp_path, _Model(depth=2), {"module": {"w": torch.ones(1)}})
@@ -82,3 +82,48 @@ def test_a_bad_state_leaves_the_earlier_save_intact(tmp_path, states, error):
     assert spec == _Model(depth=2)
     assert torch.equal(loaded["module"]["w"], torch.ones(1))
     assert not (tmp_path.parent / "escape").exists()
+
+
+class _Tied(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.emb = torch.nn.Embedding(5, 3)
+        self.head = torch.nn.Linear(3, 5, bias=False)
+        self.head.weight = self.emb.weight
+
+
+def test_tied_weights_are_written_once_and_load_strictly_and_tied(tmp_path):
+    model = _Tied()
+    save_pretrained(tmp_path, _Model(), {"module": model.state_dict()})
+    state = load_pretrained(tmp_path)[1]["module"]
+    assert state.keys() == model.state_dict().keys()
+    assert state["emb.weight"] is state["head.weight"]
+
+    fresh = _Tied()
+    fresh.load_state_dict(state, strict=True)
+    assert fresh.head.weight is fresh.emb.weight
+    assert torch.equal(fresh.emb.weight, model.emb.weight)
+
+
+def test_views_of_one_buffer_round_trip(tmp_path):
+    buffer = torch.arange(12.0)
+    state = {
+        "left": buffer[:4],
+        "right": buffer[8:],
+        "grid": buffer.view(3, 4),  # covers both, so it ties nothing but overlaps them
+    }
+    with pytest.raises(ValueError, match="partly overlap"):
+        save_pretrained(tmp_path / "a", _Model(), {"module": state})
+
+    disjoint = {"left": buffer[:4], "right": buffer[8:], "same": buffer[:4], "t": (m := torch.randn(2, 3)).T, "t2": m.T}
+    save_pretrained(tmp_path / "b", _Model(), {"module": disjoint})
+    loaded = load_pretrained(tmp_path / "b")[1]["module"]
+    for key, value in disjoint.items():
+        assert torch.equal(loaded[key], value)
+    assert loaded["same"] is loaded["left"] and loaded["t2"] is loaded["t"]
+
+
+def test_a_dtype_view_is_not_a_tie(tmp_path):
+    w = torch.zeros(4)
+    with pytest.raises(ValueError, match="partly overlap"):
+        save_pretrained(tmp_path, _Model(), {"module": {"f": w, "i": w.view(torch.int32)}})
