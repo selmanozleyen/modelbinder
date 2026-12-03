@@ -54,20 +54,22 @@ class ComponentConfig(BaseModel):
             raise ValueError(f"{cls.__name__} is a family base; give a spec with a 'type', or a member.")
         if not (isinstance(value, Mapping) and "type" in value):
             return handler(value)
-        type_id, version = value["type"], value.get("version", 1)  # specs from before 0.3 have no version
-        fields = {k: v for k, v in value.items() if k not in ("type", "version")}
+        if "version" not in value:
+            raise ValueError("A spec requires a 'version'.")
+        type_id, version = value["type"], value["version"]
         if not isinstance(type_id, str):
             raise ValueError(f"A spec's type is a string, got {type_id!r}.")
+        if type(version) is not int or version < 1:
+            raise ValueError(f"A spec's version is a positive integer, got {version!r}.")
         target = _REGISTRY.get(type_id) or _discover(type_id)
         if not issubclass(target, cls):
             raise ValueError(f"type {type_id!r} ({target.__name__}) is not a {cls.__name__}.")
-        if type(version) is not int or version < 1:
-            raise ValueError(f"A spec's version is a positive integer, got {version!r}.")
         if version > target.__version__:
             raise ValueError(
                 f"{type_id!r} spec has version {version}, newer than the {target.__version__} this install reads; "
                 f"upgrade the package that registers it."
             )
+        fields = {k: v for k, v in value.items() if k not in ("type", "version")}
         if version < target.__version__:
             fields = target.migrate_spec(fields, from_version=version)
         if target is not cls:
@@ -113,7 +115,7 @@ class ComponentConfig(BaseModel):
 
     @classmethod
     def from_spec(cls, spec: Mapping[str, object]) -> Self:
-        """Parse a spec into a config, rejecting one whose type is not a ``cls``."""
+        """Parse a spec with a type and version, rejecting types outside this family."""
         if not (isinstance(spec, Mapping) and "type" in spec):
             raise ValueError("A spec is a mapping with a 'type'.")
         return cls.model_validate(spec)

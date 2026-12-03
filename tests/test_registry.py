@@ -25,10 +25,11 @@ def test_round_trips_through_a_json_spec():
 @pytest.mark.parametrize(
     ("spec", "match"),
     [
-        ({"type": "tests.nonexistent"}, "Unknown type"),
-        ({"type": ["tests.widget"]}, "is a string"),
+        ({"type": "tests.nonexistent", "version": 1}, "Unknown type"),
+        ({"type": ["tests.widget"], "version": 1}, "is a string"),
+        ({"type": "tests.widget"}, "requires a 'version'"),
     ],
-    ids=["unknown_type", "list_type"],
+    ids=["unknown_type", "list_type", "missing_version"],
 )
 def test_bad_specs_are_rejected(spec, match):
     with pytest.raises(ValidationError, match=match):
@@ -99,7 +100,12 @@ def test_a_family_field_needs_a_type():
 
 def test_a_spec_of_the_wrong_family_is_rejected():
     with pytest.raises(ValidationError, match="is not a _Enc"):
-        _Encoders.from_spec({"type": "tests.encoders", "one": {"type": "tests.widget"}})
+        _Encoders.from_spec({"type": "tests.encoders", "version": 1, "one": {"type": "tests.widget", "version": 1}})
+
+
+def test_a_nested_spec_needs_a_version():
+    with pytest.raises(ValidationError, match="requires a 'version'"):
+        _Encoders.from_spec({"type": "tests.encoders", "version": 1, "one": {"type": "tests.one_hot"}})
 
 
 @component("tests.node")
@@ -161,11 +167,6 @@ class _Versioned(ComponentConfig):
 def test_specs_carry_their_version_and_older_ones_parse_as_is():
     assert _Versioned(width=2).to_spec() == {"type": "tests.versioned", "version": 2, "width": 2, "depth": 1}
     assert ComponentConfig.from_spec({"type": "tests.versioned", "version": 1, "width": 2}) == _Versioned(width=2)
-
-
-def test_a_spec_without_a_version_reads_as_version_1():
-    assert ComponentConfig.from_spec({"type": "tests.versioned", "width": 4}) == _Versioned(width=4)
-    assert ComponentConfig.from_spec({"type": "tests.widget", "width": 4}) == _Widget(width=4)
 
 
 @component("tests.renamed", version=2)
@@ -269,9 +270,9 @@ def test_an_unknown_namespace_is_imported_from_its_entry_point(tmp_path, monkeyp
     available = [EntryPoint(name="plugin_pkg", value="plugin_pkg", group=registry.ENTRY_POINT_GROUP)]
     monkeypatch.setattr(registry, "entry_points", lambda group, name: [ep for ep in available if ep.name == name])
 
-    config = ComponentConfig.from_spec({"type": "plugin_pkg.thing", "n": 2})
+    config = ComponentConfig.from_spec({"type": "plugin_pkg.thing", "version": 1, "n": 2})
     assert type(config).__module__ == "plugin_pkg" and config.to_spec()["n"] == 2
     with pytest.raises(ValidationError, match="no installed package registers it under the 'plugin_pkg'"):
-        ComponentConfig.from_spec({"type": "plugin_pkg.missing"})
+        ComponentConfig.from_spec({"type": "plugin_pkg.missing", "version": 1})
     with pytest.raises(ValidationError, match="under the 'os' namespace"):  # never imports a path from the spec
-        ComponentConfig.from_spec({"type": "os.system"})
+        ComponentConfig.from_spec({"type": "os.system", "version": 1})
