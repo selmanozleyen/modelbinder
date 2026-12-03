@@ -139,6 +139,26 @@ def test_overwrite_rolls_back_after_publishing_some_files(tmp_path, monkeypatch)
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_overwrite_keeps_the_backup_if_rollback_fails(tmp_path, monkeypatch):
+    path = tmp_path / "export"
+    save_pretrained(path, _Model(depth=2), {"module": nn.Linear(1, 1)})
+    config = (path / "config.json").read_bytes()
+    replace = pretrained.os.replace
+
+    def fail_config_replace(source, destination):
+        if Path(destination) == path / "config.json":
+            raise OSError("failed to replace config")
+        replace(source, destination)
+
+    monkeypatch.setattr(pretrained.os, "replace", fail_config_replace)
+    with pytest.raises(OSError, match="failed to replace config") as error:
+        save_pretrained(path, _Model(depth=3), overwrite=True)
+
+    backup = tmp_path / ".export.modelbinder-save" / "previous"
+    assert str(backup) in error.value.__notes__[0]
+    assert (backup / "config.json").read_bytes() == config
+
+
 def test_concurrent_save_cannot_replace_the_same_export(tmp_path, monkeypatch):
     path = tmp_path / "export"
     serialize = pretrained.save_model

@@ -109,6 +109,7 @@ def _publish(out: Path, new: Path, backup: Path, files: list[Path]) -> None:
             os.replace(new / file, out / file)
             published.append(file)
     except BaseException as error:
+        cleanup_backup = False
         try:
             for file in reversed(published):
                 (out / file).unlink()
@@ -117,9 +118,9 @@ def _publish(out: Path, new: Path, backup: Path, files: list[Path]) -> None:
             for directory in reversed(created_dirs):
                 directory.rmdir()
         except OSError as rollback_error:
-            cleanup_backup = False
             error.add_note(f"Could not restore the previous export. Check {backup} for its saved files.")
             raise error from rollback_error
+        cleanup_backup = True
         raise
     finally:
         if cleanup_backup:
