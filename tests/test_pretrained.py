@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 import torch
 from pydantic import ValidationError
@@ -102,6 +104,55 @@ def test_overwrite_drops_modules_of_the_earlier_save(tmp_path):
     assert sorted(p.parent.name for p in tmp_path.glob("*/model.safetensors")) == ["module"]
 
 
+def test_overwrite_keeps_the_earlier_export_when_a_module_path_is_blocked(tmp_path):
+    path = tmp_path / "export"
+    first = nn.Linear(1, 1)
+    save_pretrained(path, _Model(depth=2), {"module": first})
+    (path / "blocked").write_text("unrelated file")
+
+    with pytest.raises(FileExistsError, match="blocked"):
+        save_pretrained(path, _Model(depth=3), {"blocked": nn.Linear(1, 1)}, overwrite=True)
+
+    assert _Model.load_pretrained(path)[0] == _Model(depth=2)
+    assert _equal(load_module(nn.Linear(1, 1), path), first)
+    assert (path / "blocked").read_text() == "unrelated file"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_overwrite_rolls_back_after_publishing_some_files(tmp_path, monkeypatch):
+    path = tmp_path / "export"
+    save_pretrained(path, _Model(depth=2), {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)})
+    before = {file.relative_to(path): file.read_bytes() for file in path.rglob("*") if file.is_file()}
+    replace = pretrained.os.replace
+
+    def fail_config_publish(source, destination):
+        if Path(source).parent.name == "new" and Path(destination) == path / "config.json":
+            raise OSError("failed to publish config")
+        replace(source, destination)
+
+    monkeypatch.setattr(pretrained.os, "replace", fail_config_publish)
+    with pytest.raises(OSError, match="failed to publish config"):
+        save_pretrained(path, _Model(depth=3), {"new_module": nn.Linear(1, 1)}, overwrite=True)
+
+    assert {file.relative_to(path): file.read_bytes() for file in path.rglob("*") if file.is_file()} == before
+    assert not (path / "new_module").exists()
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_concurrent_save_cannot_replace_the_same_export(tmp_path, monkeypatch):
+    path = tmp_path / "export"
+    serialize = pretrained.save_model
+
+    def try_second_save(module, filename, *, metadata):
+        with pytest.raises(FileExistsError, match="modelbinder-save"):
+            save_pretrained(path, _Model(depth=3), overwrite=True)
+        serialize(module, filename, metadata=metadata)
+
+    monkeypatch.setattr(pretrained, "save_model", try_second_save)
+    save_pretrained(path, _Model(depth=2), {"module": nn.Linear(1, 1)})
+    assert _Model.load_pretrained(path)[0] == _Model(depth=2)
+
+
 def test_a_missing_local_folder_is_not_sent_to_the_hub(tmp_path):
     for missing in (tmp_path / "nope", "./nope", "/nope"):
         with pytest.raises(FileNotFoundError, match="No saved folder"):
@@ -140,4 +191,4 @@ def test_a_bad_save_leaves_the_earlier_save_intact(tmp_path, modules, error):
     assert spec == _Model(depth=2)
     assert _equal(load_module(nn.Linear(1, 1), folder), linear)
     assert not (tmp_path.parent / "escape").exists()
-    assert [p.name for p in tmp_path.parent.iterdir() if p.name.startswith("tmp")] == []  # staging removed
+    assert not tmp_path.with_name(f".{tmp_path.name}.modelbinder-save").exists()

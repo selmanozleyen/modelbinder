@@ -26,9 +26,6 @@ __all__ = ["ComponentConfig", "PortabilityError", "component"]
 
 _REGISTRY: dict[str, type[ComponentConfig]] = {}
 ENTRY_POINT_GROUP = "modelbinder.components"
-SPEC_VERSION = "spec_version"
-_SPEC_FIELDS = "modelbinder.spec_fields"
-_SPEC_KEYS = (SPEC_VERSION, _SPEC_FIELDS)
 
 
 class PortabilityError(Exception):
@@ -56,9 +53,6 @@ class ComponentConfig(BaseModel):
         if isinstance(value, Mapping) and "type" not in value and cls.__type_id__ is None:
             raise ValueError(f"{cls.__name__} is a family base; give a spec with a 'type', or a member.")
         if not (isinstance(value, Mapping) and "type" in value):
-            context = info.context or {}
-            if SPEC_VERSION in context and value is not context.get(_SPEC_FIELDS):  # nested in a spec, without a type
-                return cls.model_validate(value, context={k: v for k, v in context.items() if k not in _SPEC_KEYS})
             return handler(value)
         type_id, version = value["type"], value.get("version", 1)  # specs from before 0.3 have no version
         fields = {k: v for k, v in value.items() if k not in ("type", "version")}
@@ -74,14 +68,21 @@ class ComponentConfig(BaseModel):
                 f"{type_id!r} spec has version {version}, newer than the {target.__version__} this install reads; "
                 f"upgrade the package that registers it."
             )
-        context = info.context
         if version < target.__version__:
-            context = {**(context or {}), SPEC_VERSION: version, _SPEC_FIELDS: fields}
+            fields = target.migrate_spec(fields, from_version=version)
         if target is not cls:
-            return target.model_validate(fields, context=context)  # pyright: ignore[reportReturnType]
-        if context is not info.context:  # the handler keeps the outer context; ``__init__`` refuses the instance
-            return handler(target.model_validate(fields, context=context))
+            return target.model_validate(fields, context=info.context)  # pyright: ignore[reportReturnType]
         return handler(fields)
+
+    @classmethod
+    def migrate_spec(cls, fields: dict[str, Any], *, from_version: int) -> dict[str, Any]:
+        """Upgrade this config's older spec fields before validation.
+
+        Override this method when older fields need changing. Return the fields in the
+        current schema. The input excludes the spec's ``type`` and ``version`` keys.
+        Leave nested specs tagged so their own config classes can migrate them.
+        """
+        return fields
 
     @model_serializer(mode="wrap")
     def _tag(self, handler: Callable[[Self], dict[str, Any]]) -> dict[str, Any]:
@@ -154,10 +155,8 @@ def component[C: ComponentConfig](type_id: str, *, version: int = 1) -> Callable
 
     ``type_id`` is ``"<package>.<name>"``, where ``<package>`` is the top-level package of the class's module (any
     namespace is allowed in ``__main__``, e.g. a notebook). Specs are written at ``version``, and an install that
-    registers an older one refuses them. Bump it when the fields change. A spec written at an older version is
-    validated with that version in the validation context under ``"spec_version"``, so a
-    ``model_validator(mode="before")`` can convert its fields. A current spec, or a config built in code, has none.
-    Read an older spec with :meth:`ComponentConfig.from_spec`; the constructor refuses it.
+    registers an older one refuses them. Bump it when the fields change, and override
+    :meth:`ComponentConfig.migrate_spec` if older specs need conversion.
     """
     if not isinstance(type_id, str) or not type_id:
         raise TypeError("type_id must be a non-empty string.")

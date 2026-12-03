@@ -16,10 +16,9 @@ and this project adheres to [Semantic Versioning][].
   namespace names, e.g. `[project.entry-points."modelbinder.components"] sckitflow = "sckitflow"`. Only modules
   installed packages register there are imported, never a path read from a spec; with none, the error names the
   namespace to install
-- Specs carry a `"version"` again (dropped in scfit before 0.1): `@component(type_id, version=n)` writes it, a spec
-  from a newer version raises, and an older one is validated with its version in the validation context as
-  `"spec_version"`, so a `model_validator(mode="before")` can convert its fields. Specs without a version, as 0.2.0
-  wrote them, read as version 1. `version` is reserved like `type`
+- Specs carry a `"version"` again. Override `ComponentConfig.migrate_spec(fields, from_version=...)` to
+  convert older fields before validation. Nested configs migrate independently. Newer specs raise, and specs
+  without a version read as version 1. `version` is reserved like `type`
 - The package ships `py.typed`
 - Tutorial notebook: a linear regression saved and loaded, and renaming a field with and without reading older specs
 - `load_module(module, folder, name="module", strict=True)` loads one saved module's weights into a built module
@@ -32,8 +31,8 @@ and this project adheres to [Semantic Versioning][].
 - Breaking: `save_pretrained(path, spec, modules)` takes modules (`{"module": model.module}`) instead of state dicts
   and writes each with `safetensors.torch.save_model` (with `format: pt`), so tied weights are written once instead
   of refused. The `load_pretrained` class method returns `(spec, folder)` instead of `(spec, states)`. Build the
-  modules from the spec and fill them with `load_module`. Weight serialization finishes in a staging folder
-  before the destination is updated
+  modules from the spec and fill them with `load_module`. A save stages all files and rolls back if publishing
+  them raises
 - Breaking: a type id is `"<package>.<name>"`, namespaced by the top-level package of the module that registers it
   (`@component("sckitflow.model")` in `sckitflow`); `@component` raises otherwise. Classes defined in `__main__`
   may use any namespace. Rename un-namespaced ids such as `"model"`; folders saved under the old ids no longer load

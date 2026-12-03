@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 import pytest
-from pydantic import Field, ValidationError, ValidationInfo, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from modelbinder.registry import ComponentConfig, PortabilityError, component
 
@@ -174,11 +174,10 @@ class _Renamed(ComponentConfig):
 
     width: int
 
-    @model_validator(mode="before")
     @classmethod
-    def _rename(cls, fields: Any, info: ValidationInfo) -> Any:
-        if (info.context or {}).get("spec_version") == 1:
-            fields = {"width" if k == "size" else k: v for k, v in fields.items()}
+    def migrate_spec(cls, fields: dict[str, Any], *, from_version: int) -> dict[str, Any]:
+        assert from_version == 1
+        fields["width"] = fields.pop("size")
         return fields
 
 
@@ -186,41 +185,54 @@ class _Renamed(ComponentConfig):
 class _RenamedHolder(ComponentConfig):
     inner: _Renamed
 
+    @classmethod
+    def migrate_spec(cls, fields: dict[str, Any], *, from_version: int) -> dict[str, Any]:
+        assert from_version == 2
+        fields["inner"] = fields.pop("child")
+        return fields
+
 
 @component("tests.aliased", version=2)
 class _Aliased(ComponentConfig):
     width: int = Field(alias="w")
 
-    @model_validator(mode="before")
-    @classmethod
-    def _count(cls, fields: Any) -> Any:
-        _ALIASED_CALLS.append(fields)
-        return fields
+    @model_validator(mode="after")
+    def _count(self) -> _Aliased:
+        _ALIASED_CALLS.append(self.width)
+        return self
 
 
-_ALIASED_CALLS: list[Any] = []
+_ALIASED_CALLS: list[int] = []
 
 
 def test_an_older_spec_of_the_class_itself_is_validated_once():
     _ALIASED_CALLS.clear()
     loaded = _Aliased.from_spec({"type": "tests.aliased", "version": 1, "w": 2})
-    assert len(_ALIASED_CALLS) == 1
-    assert loaded == _Aliased(w=2)
+    assert _ALIASED_CALLS == [2]
+    assert loaded.width == 2
 
 
-def test_validators_see_the_version_of_the_spec_being_read():
+def test_only_older_specs_are_migrated():
     v1 = {"type": "tests.renamed", "version": 1, "size": 2}
     assert ComponentConfig.from_spec(v1) == _Renamed.from_spec(v1) == _Renamed(width=2)
-    with pytest.raises(ValidationError, match="instance of _Renamed"):
-        _Renamed(**v1)
     with pytest.raises(ValidationError, match="size"):
         ComponentConfig.from_spec({**v1, "version": 2})
     with pytest.raises(ValidationError, match="size"):
-        _Renamed(size=2)
-    holder = {"type": "tests.renamed_holder", "version": 1}
-    assert ComponentConfig.from_spec({**holder, "inner": v1}) == _RenamedHolder(inner=_Renamed(width=2))
-    with pytest.raises(ValidationError, match="size"):  # an untyped nested config is not read at its parent's version
-        ComponentConfig.from_spec({**holder, "inner": {"size": 2}})
+        _Renamed(size=2)  # pyright: ignore[reportCallIssue]
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        {"type": "tests.renamed", "version": 1, "size": 2},
+        {"type": "tests.renamed", "version": 2, "width": 2},
+        {"width": 2},
+    ],
+    ids=["old", "current", "untagged"],
+)
+def test_nested_configs_migrate_at_their_own_version(child):
+    spec = {"type": "tests.renamed_holder", "version": 2, "child": child}
+    assert _RenamedHolder.from_spec(spec) == _RenamedHolder(inner=_Renamed(width=2))
 
 
 @pytest.mark.parametrize(
@@ -258,7 +270,7 @@ def test_an_unknown_namespace_is_imported_from_its_entry_point(tmp_path, monkeyp
     monkeypatch.setattr(registry, "entry_points", lambda group, name: [ep for ep in available if ep.name == name])
 
     config = ComponentConfig.from_spec({"type": "plugin_pkg.thing", "n": 2})
-    assert type(config).__module__ == "plugin_pkg" and config.n == 2
+    assert type(config).__module__ == "plugin_pkg" and config.to_spec()["n"] == 2
     with pytest.raises(ValidationError, match="no installed package registers it under the 'plugin_pkg'"):
         ComponentConfig.from_spec({"type": "plugin_pkg.missing"})
     with pytest.raises(ValidationError, match="under the 'os' namespace"):  # never imports a path from the spec

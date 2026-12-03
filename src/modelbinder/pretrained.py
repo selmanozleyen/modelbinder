@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -39,14 +39,15 @@ def save_pretrained(
 ) -> None:
     """Writes ``spec`` and the weights of each named module (e.g. ``{"module": model.module}``) to the folder ``path``.
 
-    All weights are serialized to a temporary folder before the destination is updated.
+    The export is staged before the destination is updated. If publishing raises, the earlier files
+    are restored. An interrupted save can leave the staging directory next to the destination.
 
-    :raises FileExistsError: If ``path`` already holds a spec and ``overwrite`` is `False`.
+    :raises FileExistsError: If ``path`` already holds a spec and ``overwrite`` is `False`, or a save is in progress.
     :raises ValueError: If a name is not a plain folder name, or safetensors cannot write a module's weights.
     :raises TypeError: If a value is not an ``nn.Module``.
     :raises modelbinder.registry.PortabilityError: If the spec holds a live object.
     """
-    out = Path(path)
+    out = Path(path).resolve()
     document = spec.to_spec()
     modules = dict(modules or {})
     for name, module in modules.items():
@@ -54,22 +55,75 @@ def save_pretrained(
             raise ValueError(f"State name {name!r} is not a plain folder name.")
         if not isinstance(module, nn.Module):
             raise TypeError(f"{name!r} is a {type(module).__name__}, not an nn.Module.")
-    if (out / CONFIG_NAME).exists() and not overwrite:
-        raise FileExistsError(f"{out / CONFIG_NAME} already exists. Use overwrite=True.")
     out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=out.parent) as staging:  # same filesystem, so the moves below are atomic
+    staging = out.with_name(f".{out.name}.modelbinder-save")
+    staging.mkdir()  # One writer per destination, including the overwrite check.
+    backup = staging / "previous"
+    try:
+        if (out / CONFIG_NAME).exists() and not overwrite:
+            raise FileExistsError(f"{out / CONFIG_NAME} already exists. Use overwrite=True.")
+        files = [Path(name) / WEIGHTS_NAME for name in modules]
+        files.extend((Path("README.md"), Path(CONFIG_NAME)))
+        new = staging / "new"
+        new.mkdir()
         for name, module in modules.items():
-            (Path(staging) / name).mkdir()
-            save_model(module, str(Path(staging) / name / WEIGHTS_NAME), metadata={"format": "pt"})
-        if (out / CONFIG_NAME).exists():  # a module left from the earlier save would load back with this one
-            for stale in out.glob(f"*/{WEIGHTS_NAME}"):
-                stale.unlink()
-        out.mkdir(exist_ok=True)
-        for name in modules:
-            (out / name).mkdir(exist_ok=True)
-            os.replace(Path(staging) / name / WEIGHTS_NAME, out / name / WEIGHTS_NAME)
-    (out / CONFIG_NAME).write_text(json.dumps(document, indent=2))
-    (out / "README.md").write_text(_model_card(document))
+            (new / name).mkdir()
+            save_model(module, str(new / name / WEIGHTS_NAME), metadata={"format": "pt"})
+        (new / CONFIG_NAME).write_text(json.dumps(document, indent=2))
+        (new / "README.md").write_text(_model_card(document))
+        _publish(out, new, backup, files)
+    finally:
+        if not backup.exists():  # Keep the original files if rollback itself failed.
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _publish(out: Path, new: Path, backup: Path, files: list[Path]) -> None:
+    """Replace the managed files and roll back moves if publishing fails."""
+    previous = []
+    published = []
+    created_dirs = []
+    cleanup_backup = True
+    try:
+        for folder in dict.fromkeys((out, *(out / file.parent for file in files))):
+            if folder.is_symlink():
+                raise FileExistsError(f"Cannot save into symlinked module folder {folder}.")
+            if not folder.is_dir():
+                folder.mkdir()
+                created_dirs.append(folder)
+        old_files = dict.fromkeys(files)
+        if (out / CONFIG_NAME).exists():
+            old_files.update(
+                dict.fromkeys(
+                    file.relative_to(out) for file in out.glob(f"*/{WEIGHTS_NAME}") if not file.parent.is_symlink()
+                )
+            )
+        for file in old_files:
+            target = out / file
+            if target.is_dir() and not target.is_symlink():
+                raise IsADirectoryError(target)
+            if target.exists() or target.is_symlink():
+                (backup / file).parent.mkdir(parents=True, exist_ok=True)
+                os.replace(target, backup / file)
+                previous.append(file)
+        for file in files:
+            os.replace(new / file, out / file)
+            published.append(file)
+    except BaseException as error:
+        try:
+            for file in reversed(published):
+                (out / file).unlink()
+            for file in reversed(previous):
+                os.replace(backup / file, out / file)
+            for directory in reversed(created_dirs):
+                directory.rmdir()
+        except OSError as rollback_error:
+            cleanup_backup = False
+            error.add_note(f"Could not restore the previous export. Check {backup} for its saved files.")
+            raise error from rollback_error
+        raise
+    finally:
+        if cleanup_backup:
+            shutil.rmtree(backup, ignore_errors=True)
 
 
 def _read_spec(path_or_repo_id: str | Path, *, revision: str | None) -> tuple[Mapping[str, object], Path]:
