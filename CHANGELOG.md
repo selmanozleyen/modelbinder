@@ -24,7 +24,12 @@ and this project adheres to [Semantic Versioning][].
 - Tied weights save: names for the same tensor (same memory, offset, shape, strides and dtype) are written once,
   as the alphabetically first name, with the others listed under the `modelbinder.aliases` safetensors metadata;
   `load_pretrained` binds each alias to that tensor, so the state dict loads strictly. Files also carry
-  `format: pt`. Tensors that only partly overlap are still refused
+  `format: pt`. Contiguous tensors that overlap without being the same tensor are refused; non-contiguous views are
+  written as their own copies, so e.g. the column splits of a fused QKV weight save. Conjugate and negative views
+  are resolved before writing. Ties recorded the way `safetensors.torch.save_model` and
+  `huggingface_hub.save_torch_state_dict` write them are bound on load too
+- Each state's file is built in memory before the folder is touched, so a tensor safetensors cannot write (e.g. on
+  the meta device) leaves an earlier save intact
 
 ### Changed
 

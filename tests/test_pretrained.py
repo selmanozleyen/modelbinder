@@ -71,8 +71,9 @@ def test_leaves_a_folder_it_did_not_save_alone(tmp_path):
         ({"a/b": {"w": torch.zeros(1)}}, ValueError),
         ({"module": {"w": 1}}, TypeError),
         ({"module": {"a": (w := torch.zeros(4)), "b": w[1:3]}}, ValueError),
+        ({"module": {"ok": torch.ones(1)}, "meta": {"w": torch.empty(2, device="meta")}}, Exception),
     ],
-    ids=["escaping_name", "nested_name", "not_a_tensor", "partly_overlapping"],
+    ids=["escaping_name", "nested_name", "not_a_tensor", "partly_overlapping", "unwritable_tensor"],
 )
 def test_a_bad_state_leaves_the_earlier_save_intact(tmp_path, states, error):
     save_pretrained(tmp_path, _Model(depth=2), {"module": {"w": torch.ones(1)}})
@@ -112,7 +113,7 @@ def test_views_of_one_buffer_round_trip(tmp_path):
         "right": buffer[8:],
         "grid": buffer.view(3, 4),  # covers both, so it ties nothing but overlaps them
     }
-    with pytest.raises(ValueError, match="partly overlap"):
+    with pytest.raises(ValueError, match="overlap in memory"):
         save_pretrained(tmp_path / "a", _Model(), {"module": state})
 
     disjoint = {"left": buffer[:4], "right": buffer[8:], "same": buffer[:4], "t": (m := torch.randn(2, 3)).T, "t2": m.T}
@@ -125,5 +126,35 @@ def test_views_of_one_buffer_round_trip(tmp_path):
 
 def test_a_dtype_view_is_not_a_tie(tmp_path):
     w = torch.zeros(4)
-    with pytest.raises(ValueError, match="partly overlap"):
+    with pytest.raises(ValueError, match="overlap in memory"):
         save_pretrained(tmp_path, _Model(), {"module": {"f": w, "i": w.view(torch.int32)}})
+
+
+def test_strided_views_that_share_no_element_save_as_copies(tmp_path):
+    w = torch.randn(4, 12)
+    x = torch.arange(8.0)
+    state = dict(zip("qkv", w.split(4, dim=1), strict=True)) | {"even": x[::2], "odd": x[1::2], "w": w, "wt": w.t()}
+    save_pretrained(tmp_path, _Model(), {"module": state})
+    loaded = load_pretrained(tmp_path)[1]["module"]
+    for key, value in state.items():
+        assert torch.equal(loaded[key], value)
+
+
+def test_conj_and_neg_views_are_resolved_not_tied(tmp_path):
+    z = torch.randn(3, dtype=torch.complex64)
+    x = torch.randn(3)
+    state = {"z": z, "zc": z.conj(), "x": x, "n": torch._neg_view(x)}
+    save_pretrained(tmp_path, _Model(), {"module": state})
+    loaded = load_pretrained(tmp_path)[1]["module"]
+    for key, value in state.items():
+        assert torch.equal(loaded[key], value.resolve_conj().resolve_neg())
+
+
+def test_reads_ties_written_by_safetensors_save_model(tmp_path):
+    from safetensors.torch import save_model
+
+    model = _Tied()
+    save_pretrained(tmp_path, _Model())
+    (tmp_path / "module").mkdir()
+    save_model(model, tmp_path / "module" / "model.safetensors")
+    _Tied().load_state_dict(load_pretrained(tmp_path)[1]["module"], strict=True)

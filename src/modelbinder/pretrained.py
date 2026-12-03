@@ -19,7 +19,8 @@ from typing import Any
 import torch
 from huggingface_hub import snapshot_download
 from safetensors import safe_open
-from safetensors.torch import load_file, save_file
+from safetensors.torch import load_file
+from safetensors.torch import save as to_bytes
 
 from modelbinder.registry import Component
 
@@ -49,7 +50,7 @@ def save_pretrained(
     """
     out = Path(path)
     document = spec.to_spec()
-    tensors = {name: _checked(name, state) for name, state in (states or {}).items()}
+    files = {name: _file_bytes(*_checked(name, state)) for name, state in (states or {}).items()}
     if (out / CONFIG_NAME).exists():
         if not overwrite:
             raise FileExistsError(f"{out / CONFIG_NAME} already exists. Use overwrite=True.")
@@ -57,11 +58,9 @@ def save_pretrained(
             stale.unlink()
     out.mkdir(parents=True, exist_ok=True)
     (out / CONFIG_NAME).write_text(json.dumps(document, indent=2))
-    for name, state in tensors.items():
+    for name, data in files.items():
         (out / name).mkdir(exist_ok=True)
-        written, aliases = state
-        metadata = {"format": "pt"} | ({ALIASES_KEY: json.dumps(aliases)} if aliases else {})
-        save_file(written, out / name / WEIGHTS_NAME, metadata=metadata)
+        (out / name / WEIGHTS_NAME).write_bytes(data)
     (out / "README.md").write_text(_model_card(document))
 
 
@@ -82,12 +81,24 @@ def _load_state(file: Path) -> dict[str, torch.Tensor]:
     """The tensors in ``file``, each alias bound to the tensor it names."""
     state = load_file(file)
     with safe_open(file, "pt") as f:
-        aliases = json.loads((f.metadata() or {}).get(ALIASES_KEY, "{}"))
+        metadata = f.metadata() or {}
+    aliases = json.loads(metadata.get(ALIASES_KEY, "{}"))
+    if not (isinstance(aliases, dict) and all(isinstance(v, str) for v in aliases.values())):
+        raise ValueError(f"{file}: {ALIASES_KEY} is not a mapping of names.")
     for alias, name in aliases.items():
         if alias in state or name not in state:
             raise ValueError(f"{file}: alias {alias!r} -> {name!r} does not match the tensors stored.")
         state[alias] = state[name]
+    # safetensors' save_model and huggingface_hub's save_torch_state_dict write ties as {dropped: kept}
+    for alias, name in metadata.items():
+        if alias not in state and name in state:
+            state[alias] = state[name]
     return state
+
+
+def _file_bytes(written: dict[str, torch.Tensor], aliases: dict[str, str]) -> bytes:
+    """The safetensors file for one state, built in memory so a failure leaves the folder untouched."""
+    return to_bytes(written, {"format": "pt"} | ({ALIASES_KEY: json.dumps(aliases)} if aliases else {}))
 
 
 def _checked(name: str, state: Mapping[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], dict[str, str]]:
@@ -96,6 +107,8 @@ def _checked(name: str, state: Mapping[str, torch.Tensor]) -> tuple[dict[str, to
         raise ValueError(f"State name {name!r} is not a plain folder name.")
     if not all(isinstance(v, torch.Tensor) for v in state.values()):
         raise TypeError(f"State {name!r} holds values that are not tensors.")
+    # conj/neg views are lazy flags over the same memory; resolve them so they are neither written raw nor tied
+    state = {k: v.resolve_conj().resolve_neg() for k, v in state.items()}
     written: dict[str, torch.Tensor] = {}
     aliases: dict[str, str] = {}
     by_storage: dict[tuple[torch.device, int], list[str]] = defaultdict(list)
@@ -113,8 +126,10 @@ def _checked(name: str, state: Mapping[str, torch.Tensor]) -> tuple[dict[str, to
             if view in first:
                 aliases[key] = first[view]
                 continue
-            first[view] = written_key = key
-            written[written_key] = t
+            first[view] = key
+            written[key] = t
+            if not t.is_contiguous():  # written as its own copy, so it cannot collide in the file
+                continue
             start = t.storage_offset() * t.element_size()
             extent = 1 + sum((n - 1) * st for n, st in zip(t.shape, t.stride(), strict=True))
             spans.append((start, start + extent * t.element_size(), key))
@@ -123,7 +138,7 @@ def _checked(name: str, state: Mapping[str, torch.Tensor]) -> tuple[dict[str, to
         for start, stop, key in spans:
             if start < end:
                 raise ValueError(
-                    f"State {name!r}: {last!r} and {key!r} partly overlap in memory, which cannot be saved."
+                    f"State {name!r}: {last!r} and {key!r} overlap in memory without being the same tensor, which cannot be saved."
                 )
             if stop > end:
                 end, last = stop, key
