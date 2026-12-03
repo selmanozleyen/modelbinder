@@ -127,7 +127,7 @@ class ComponentConfig(BaseModel):
         return cls.model_validate(spec)
 
     @classmethod
-    def load_pretrained(cls, path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Self, Path]:
+    def load_folder(cls, path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Self, Path]:
         """Read a config of this family and return it with the local folder containing it.
 
         Pass a local folder or a Hugging Face Hub repo ID (``"org/name"``). For a Hub repo,

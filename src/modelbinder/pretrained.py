@@ -6,7 +6,10 @@ and stay tied in a module built tied.
 
 Share one with ``huggingface_hub.HfApi``: ``create_repo(repo_id, exist_ok=True)``, then
 ``upload_folder(repo_id=repo_id, folder_path=path)``. Pass the repo ID to
-:meth:`~modelbinder.registry.ComponentConfig.load_pretrained` to read the config.
+:meth:`~modelbinder.registry.ComponentConfig.load_folder` to read the config.
+
+These are building blocks for package authors. A package gives its users ``save_pretrained`` and ``from_pretrained``
+methods that call them with its own module names; the tutorial shows how.
 """
 
 from __future__ import annotations
@@ -21,13 +24,13 @@ from torch import nn
 
 from modelbinder.registry import ComponentConfig
 
-__all__ = ["save_pretrained", "load_module"]
+__all__ = ["save_folder", "load_module"]
 
 CONFIG_NAME = "config.json"
 WEIGHTS_NAME = "model.safetensors"
 
 
-def save_pretrained(
+def save_folder(
     path: str | Path,
     spec: ComponentConfig,
     modules: Mapping[str, nn.Module] | None = None,
@@ -73,7 +76,7 @@ def save_pretrained(
         if not any(file.parent.iterdir()):
             file.parent.rmdir()
     tags = "".join(f"- {json.dumps(tag)}\n" for tag in ["modelbinder", *sorted(_types(document))])
-    load = "Load with `modelbinder.registry.ComponentConfig.load_pretrained(repo_id)`."
+    load = "Load with `modelbinder.registry.ComponentConfig.load_folder(repo_id)`."
     (out / "README.md").write_text(f"---\nlibrary_name: modelbinder\ntags:\n{tags}---\n\n{load}\n")
     config.write_text(json.dumps(document, indent=2))
 

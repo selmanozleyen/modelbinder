@@ -7,7 +7,8 @@
 [badge-docs]: https://app.readthedocs.org/projects/modelbinder/badge/
 
 Portable component configs with `ComponentConfig` and `@component`, plus pretrained weights in the Hugging Face Hub layout.
-Use `save_pretrained` to write an export and `ComponentConfig.load_pretrained` to read it; call `load_pretrained` on your own config family to require that type.
+`save_folder` writes a config with its modules' weights, and `ComponentConfig.load_folder` reads the config back; call `load_folder` on your own config family to require that type.
+A package wraps these into `save_pretrained` and `from_pretrained` methods for its users; the [tutorial][] shows how.
 
 ## Getting started
 
@@ -64,6 +65,7 @@ If you found a bug, please use the [issue tracker][].
 [tests]: https://github.com/theislab/modelbinder/actions/workflows/test.yaml
 [documentation]: https://modelbinder.readthedocs.io
 [changelog]: https://modelbinder.readthedocs.io/page/changelog.html
+[tutorial]: https://modelbinder.readthedocs.io/page/notebooks/tutorial.html
 [api documentation]: https://modelbinder.readthedocs.io/page/api.html
 [pypi]: https://pypi.org/project/modelbinder
 [venv]: https://docs.python.org/3/tutorial/venv.html
