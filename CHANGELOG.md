@@ -12,10 +12,20 @@ and this project adheres to [Semantic Versioning][].
 
 ### Added
 
+- A spec whose type is not registered yet loads the module that the ``modelbinder.components`` entry point of its
+  namespace names, e.g. `[project.entry-points."modelbinder.components"] sckitflow = "sckitflow"`. Only modules
+  installed packages register there are imported, never a path read from a spec; with none, the error names the
+  namespace to install
 - Specs carry a `"version"` again (dropped in scfit before 0.1): `@component(type_id, version=n)` writes it, a spec
   from a newer version raises, and an older one goes through `Component.upgrade(fields, version)` first, which
   returns the fields unchanged unless a component overrides it. Specs without a version, as 0.2.0 wrote them,
   read as version 1. `version` is reserved like `type`
+
+### Changed
+
+- Breaking: a type id is `"<package>.<name>"`, namespaced by the top-level package of the module that registers it
+  (`@component("sckitflow.model")` in `sckitflow`); `@component` raises otherwise. Classes defined in `__main__`
+  may use any namespace. Rename un-namespaced ids such as `"model"`; folders saved under the old ids no longer load
 
 ## [0.2.0] - 2026-11-26
 

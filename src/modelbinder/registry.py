@@ -1,6 +1,13 @@
 """The component registry and portable specs for modelbinder, on pydantic.
 
 A :class:`Component` is a frozen pydantic model, registered under a stable ``type_id`` with :func:`component`.
+A type id is namespaced by the top-level package that registers it, e.g. ``"sckitflow.model"``. A package makes its
+components loadable before it is imported by naming, in the ``modelbinder.components`` entry-point group, the module
+that registers them, under its namespace::
+
+    [project.entry-points."modelbinder.components"]
+    sckitflow = "sckitflow"
+
 A spec is ``{"type": type_id, "version": n, **fields}``, plain JSON. Packages built on modelbinder subclass it, so a family stays
 open: a spec's ``type`` picks the registered class, wherever a field names the family base.
 """
@@ -8,6 +15,7 @@ open: a spec's ``type`` picks the registered class, wherever a field names the f
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from importlib.metadata import entry_points
 from typing import Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, model_serializer, model_validator
@@ -16,6 +24,7 @@ from pydantic_core import PydanticSerializationError
 __all__ = ["Component", "PortabilityError", "component"]
 
 _REGISTRY: dict[str, type[Component]] = {}
+ENTRY_POINT_GROUP = "modelbinder.components"
 
 
 class PortabilityError(Exception):
@@ -57,9 +66,7 @@ class Component(BaseModel):
         fields = {k: v for k, v in value.items() if k not in ("type", "version")}
         if not isinstance(type_id, str):
             raise ValueError(f"A spec's type is a string, got {type_id!r}.")
-        target = _REGISTRY.get(type_id)
-        if target is None:
-            raise ValueError(f"Unknown type {type_id!r}; registered: {sorted(_REGISTRY)}.")
+        target = _REGISTRY.get(type_id) or _discover(type_id)
         if not issubclass(target, cls):
             raise ValueError(f"type {type_id!r} ({target.__name__}) is not a {cls.__name__}.")
         if type(version) is not int or version < 1:
@@ -108,10 +115,27 @@ class Component(BaseModel):
         return cls.model_validate(spec)
 
 
+def _discover(type_id: str) -> type[Component]:
+    """Import the module an installed package registered for ``type_id``'s namespace, then look ``type_id`` up.
+
+    Only modules named in the ``modelbinder.components`` entry points are imported, never a path from a spec.
+    """
+    namespace = type_id.partition(".")[0]
+    for ep in entry_points(group=ENTRY_POINT_GROUP, name=namespace):
+        ep.load()
+    if (target := _REGISTRY.get(type_id)) is not None:
+        return target
+    raise ValueError(
+        f"Unknown type {type_id!r}: no installed package registers it under the {namespace!r} namespace "
+        f"(entry-point group {ENTRY_POINT_GROUP!r}). Install or import the package that provides it."
+    )
+
+
 def component[C: Component](type_id: str, *, version: int = 1) -> Callable[[type[C]], type[C]]:
     """Register a `Component` subclass under ``type_id``, the stable name its specs carry.
 
-    Specs are written at ``version``. Bump it when the fields change in a way an older spec does not parse into,
+    ``type_id`` is ``"<package>.<name>"``, where ``<package>`` is the top-level package of the class's module (any
+    namespace is allowed in ``__main__``, e.g. a notebook). Specs are written at ``version``. Bump it when the fields change in a way an older spec does not parse into,
     and override :meth:`Component.upgrade` to convert older specs.
     """
     if not isinstance(type_id, str) or not type_id:
@@ -122,6 +146,12 @@ def component[C: Component](type_id: str, *, version: int = 1) -> Callable[[type
     def register(cls: type[C]) -> type[C]:
         if not (isinstance(cls, type) and issubclass(cls, Component)):
             raise TypeError(f"@component needs a Component subclass, got {cls!r}.")
+        package = cls.__module__.partition(".")[0]
+        namespace, dot, name = type_id.partition(".")
+        if not (dot and name) or (namespace != package and package != "__main__"):
+            raise ValueError(
+                f"type_id {type_id!r} must be '{package}.<name>', namespaced by the package that registers it."
+            )
         if reserved := {"type", "version"} & cls.model_fields.keys():
             raise TypeError(f"{cls.__name__}: {sorted(reserved)} are reserved for the spec.")
         existing = _REGISTRY.get(type_id)

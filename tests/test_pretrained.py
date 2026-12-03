@@ -9,12 +9,12 @@ from modelbinder.pretrained import load_pretrained, save_pretrained
 from modelbinder.registry import Component, component
 
 
-@component("test.pretrained.head")
+@component("tests.pretrained.head")
 class _Head(Component):
     width: int = 2
 
 
-@component("test.pretrained.model")
+@component("tests.pretrained.model")
 class _Model(Component):
     head: _Head = _Head()
     depth: int = 1
@@ -35,7 +35,7 @@ def test_model_card_tags_every_type(tmp_path):
     save_pretrained(tmp_path, _Model())
     card = (tmp_path / "README.md").read_text()
     assert "library_name: modelbinder" in card
-    for tag in ("modelbinder", "test.pretrained.model", "test.pretrained.head"):
+    for tag in ("modelbinder", "tests.pretrained.model", "tests.pretrained.head"):
         assert f'- "{tag}"\n' in card
 
 

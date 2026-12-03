@@ -11,22 +11,22 @@ from pydantic import ValidationError, model_validator
 from modelbinder.registry import Component, PortabilityError, component
 
 
-@component("test.widget")
+@component("tests.widget")
 class _Widget(Component):
     width: int = 3
 
 
 def test_round_trips_through_a_json_spec():
     spec = _Widget(width=5).to_spec()
-    assert spec == {"type": "test.widget", "version": 1, "width": 5}
+    assert spec == {"type": "tests.widget", "version": 1, "width": 5}
     assert Component.from_spec(json.loads(json.dumps(spec))) == _Widget(width=5)
 
 
 @pytest.mark.parametrize(
     ("spec", "match"),
     [
-        ({"type": "test.nonexistent"}, "Unknown type"),
-        ({"type": ["test.widget"]}, "is a string"),
+        ({"type": "tests.nonexistent"}, "Unknown type"),
+        ({"type": ["tests.widget"]}, "is a string"),
     ],
     ids=["unknown_type", "list_type"],
 )
@@ -35,7 +35,7 @@ def test_bad_specs_are_rejected(spec, match):
         Component.from_spec(spec)
 
 
-@component("test.positive")
+@component("tests.positive")
 class _Positive(Component):
     n: int = 1
 
@@ -58,17 +58,17 @@ class _Enc(Component):  # an open family: members register anywhere
     pass
 
 
-@component("test.one_hot")
+@component("tests.one_hot")
 class _OneHot(_Enc):
     categories: tuple[str, ...] | None = None
 
 
-@component("test.label")
+@component("tests.label")
 class _Label(_Enc):
     classes: tuple[str, ...] | None = None
 
 
-@component("test.encoders")
+@component("tests.encoders")
 class _Encoders(Component):
     by_key: dict[str, _Enc] = {}
     ordered: list[_Enc] = []
@@ -85,7 +85,7 @@ def test_a_family_field_keeps_each_members_class_and_fields():
     )
     spec = config.to_spec()
     assert spec["by_key"]["a"] == {
-        "type": "test.one_hot",
+        "type": "tests.one_hot",
         "version": 1,
         "categories": ["x"],
     }  # not cut to the base's fields
@@ -99,10 +99,10 @@ def test_a_family_field_needs_a_type():
 
 def test_a_spec_of_the_wrong_family_is_rejected():
     with pytest.raises(ValidationError, match="is not a _Enc"):
-        _Encoders.from_spec({"type": "test.encoders", "one": {"type": "test.widget"}})
+        _Encoders.from_spec({"type": "tests.encoders", "one": {"type": "tests.widget"}})
 
 
-@component("test.node")
+@component("tests.node")
 class _Node(Component):
     children: list[_Node] = []
 
@@ -112,7 +112,7 @@ def test_a_component_may_name_itself():
     assert Component.from_spec(tree.to_spec()) == tree
 
 
-@component("test.holder")
+@component("tests.holder")
 class _Holder(Component):
     obj: Any = None
 
@@ -139,18 +139,20 @@ def test_an_unregistered_subclass_has_no_spec():
 @pytest.mark.parametrize("name", ["type", "version"])
 def test_type_and_version_are_reserved(name):
     with pytest.raises(TypeError, match="reserved"):
-        component(f"test.reserved_{name}")(type("_Reserved", (Component,), {"__annotations__": {name: str}, name: "x"}))
+        component(f"tests.reserved_{name}")(
+            type("_Reserved", (Component,), {"__module__": __name__, "__annotations__": {name: str}, name: "x"})
+        )
 
 
 def test_type_ids_are_unique():
     with pytest.raises(ValueError, match="already registered"):
 
-        @component("test.widget")
+        @component("tests.widget")
         class _Again(Component):
             pass
 
 
-@component("test.renamed", version=3)
+@component("tests.renamed", version=3)
 class _Renamed(Component):
     """v1 had ``size``; v2 renamed it ``width``; v3 added ``depth`` with a default."""
 
@@ -165,14 +167,14 @@ class _Renamed(Component):
 
 
 def test_specs_carry_their_version_and_older_ones_upgrade():
-    assert _Renamed(width=2).to_spec() == {"type": "test.renamed", "version": 3, "width": 2, "depth": 1}
-    assert Component.from_spec({"type": "test.renamed", "version": 1, "size": 2}) == _Renamed(width=2)
-    assert Component.from_spec({"type": "test.renamed", "version": 2, "width": 2}) == _Renamed(width=2)
+    assert _Renamed(width=2).to_spec() == {"type": "tests.renamed", "version": 3, "width": 2, "depth": 1}
+    assert Component.from_spec({"type": "tests.renamed", "version": 1, "size": 2}) == _Renamed(width=2)
+    assert Component.from_spec({"type": "tests.renamed", "version": 2, "width": 2}) == _Renamed(width=2)
 
 
 def test_a_spec_without_a_version_reads_as_version_1():
-    assert Component.from_spec({"type": "test.renamed", "size": 4}) == _Renamed(width=4)
-    assert Component.from_spec({"type": "test.widget", "width": 4}) == _Widget(width=4)
+    assert Component.from_spec({"type": "tests.renamed", "size": 4}) == _Renamed(width=4)
+    assert Component.from_spec({"type": "tests.widget", "width": 4}) == _Widget(width=4)
 
 
 @pytest.mark.parametrize(
@@ -182,4 +184,36 @@ def test_a_spec_without_a_version_reads_as_version_1():
 )
 def test_bad_versions_are_rejected(version, match):
     with pytest.raises(ValidationError, match=match):
-        Component.from_spec({"type": "test.renamed", "version": version, "width": 2})
+        Component.from_spec({"type": "tests.renamed", "version": version, "width": 2})
+
+
+def test_type_ids_are_namespaced_by_the_registering_package():
+    for bad in ("widget2", "other_pkg.widget", "tests."):
+        with pytest.raises(ValueError, match="must be 'tests.<name>'"):
+
+            @component(bad)
+            class _Bad(Component):
+                pass
+
+
+def test_an_unknown_namespace_is_imported_from_its_entry_point(tmp_path, monkeypatch):
+    from importlib.metadata import EntryPoint
+
+    from modelbinder import registry
+
+    (tmp_path / "plugin_pkg.py").write_text(
+        "from modelbinder.registry import Component, component\n"
+        "@component('plugin_pkg.thing')\n"
+        "class Thing(Component):\n"
+        "    n: int = 1\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    available = [EntryPoint(name="plugin_pkg", value="plugin_pkg", group=registry.ENTRY_POINT_GROUP)]
+    monkeypatch.setattr(registry, "entry_points", lambda group, name: [ep for ep in available if ep.name == name])
+
+    config = Component.from_spec({"type": "plugin_pkg.thing", "n": 2})
+    assert type(config).__module__ == "plugin_pkg" and config.n == 2
+    with pytest.raises(ValidationError, match="no installed package registers it under the 'plugin_pkg'"):
+        Component.from_spec({"type": "plugin_pkg.missing"})
+    with pytest.raises(ValidationError, match="under the 'os' namespace"):  # never imports a path from the spec
+        Component.from_spec({"type": "os.system"})
