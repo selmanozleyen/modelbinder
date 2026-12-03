@@ -17,9 +17,8 @@ and this project adheres to [Semantic Versioning][].
   installed packages register there are imported, never a path read from a spec; with none, the error names the
   namespace to install
 - Specs carry a `"version"` again (dropped in scfit before 0.1): `@component(type_id, version=n)` writes it, a spec
-  from a newer version raises, and an older one goes through `Component.upgrade(fields, version)` first, which
-  returns the fields unchanged unless a component overrides it. Specs without a version, as 0.2.0 wrote them,
-  read as version 1. `version` is reserved like `type`
+  from a newer version raises, and an older one parses as is. Specs without a version, as 0.2.0 wrote them, read
+  as version 1. `version` is reserved like `type`
 - `load_module(module, folder, name="module", strict=True)` loads one saved module's weights into a built module
   through `safetensors.torch.load_model`
 

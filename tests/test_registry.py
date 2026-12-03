@@ -152,39 +152,30 @@ def test_type_ids_are_unique():
             pass
 
 
-@component("tests.renamed", version=3)
-class _Renamed(Component):
-    """v1 had ``size``; v2 renamed it ``width``; v3 added ``depth`` with a default."""
-
+@component("tests.versioned", version=2)
+class _Versioned(Component):
     width: int
     depth: int = 1
 
-    @classmethod
-    def upgrade(cls, fields, version):
-        if version == 1:
-            fields = {"width" if k == "size" else k: v for k, v in fields.items()}
-        return fields
 
-
-def test_specs_carry_their_version_and_older_ones_upgrade():
-    assert _Renamed(width=2).to_spec() == {"type": "tests.renamed", "version": 3, "width": 2, "depth": 1}
-    assert Component.from_spec({"type": "tests.renamed", "version": 1, "size": 2}) == _Renamed(width=2)
-    assert Component.from_spec({"type": "tests.renamed", "version": 2, "width": 2}) == _Renamed(width=2)
+def test_specs_carry_their_version_and_older_ones_parse_as_is():
+    assert _Versioned(width=2).to_spec() == {"type": "tests.versioned", "version": 2, "width": 2, "depth": 1}
+    assert Component.from_spec({"type": "tests.versioned", "version": 1, "width": 2}) == _Versioned(width=2)
 
 
 def test_a_spec_without_a_version_reads_as_version_1():
-    assert Component.from_spec({"type": "tests.renamed", "size": 4}) == _Renamed(width=4)
+    assert Component.from_spec({"type": "tests.versioned", "width": 4}) == _Versioned(width=4)
     assert Component.from_spec({"type": "tests.widget", "width": 4}) == _Widget(width=4)
 
 
 @pytest.mark.parametrize(
     ("version", "match"),
-    [(4, "newer than the 3"), (0, "positive integer"), (True, "positive integer"), ("2", "positive integer")],
+    [(3, "newer than the 2"), (0, "positive integer"), (True, "positive integer"), ("2", "positive integer")],
     ids=["newer", "zero", "bool", "string"],
 )
 def test_bad_versions_are_rejected(version, match):
     with pytest.raises(ValidationError, match=match):
-        Component.from_spec({"type": "tests.renamed", "version": version, "width": 2})
+        Component.from_spec({"type": "tests.versioned", "version": version, "width": 2})
 
 
 def test_type_ids_are_namespaced_by_the_registering_package():

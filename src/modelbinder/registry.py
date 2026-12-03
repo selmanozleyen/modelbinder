@@ -45,15 +45,6 @@ class Component(BaseModel):
     __type_id__: ClassVar[str | None] = None
     __version__: ClassVar[int] = 1
 
-    @classmethod
-    def upgrade(cls, fields: dict[str, Any], version: int) -> dict[str, Any]:
-        """Turn the fields of a spec written at an older ``version`` into the current ones.
-
-        The default returns them unchanged, which is enough when a version only added fields with defaults.
-        Override it to rename, drop or convert fields.
-        """
-        return fields
-
     @model_validator(mode="wrap")
     @classmethod
     def _dispatch(cls, value: Any, handler: Callable[[Any], Self], info: ValidationInfo) -> Self:
@@ -76,8 +67,6 @@ class Component(BaseModel):
                 f"{type_id!r} spec has version {version}, newer than the {target.__version__} this install reads; "
                 f"upgrade the package that registers it."
             )
-        if version < target.__version__:
-            fields = target.upgrade(fields, version)
         return handler(fields) if target is cls else target.model_validate(fields, context=info.context)  # pyright: ignore[reportReturnType]
 
     @model_serializer(mode="wrap")
@@ -135,8 +124,8 @@ def component[C: Component](type_id: str, *, version: int = 1) -> Callable[[type
     """Register a `Component` subclass under ``type_id``, the stable name its specs carry.
 
     ``type_id`` is ``"<package>.<name>"``, where ``<package>`` is the top-level package of the class's module (any
-    namespace is allowed in ``__main__``, e.g. a notebook). Specs are written at ``version``. Bump it when the fields change in a way an older spec does not parse into,
-    and override :meth:`Component.upgrade` to convert older specs.
+    namespace is allowed in ``__main__``, e.g. a notebook). Specs are written at ``version``, and an install that
+    registers an older one refuses them. Bump it when the fields change.
     """
     if not isinstance(type_id, str) or not type_id:
         raise TypeError("type_id must be a non-empty string.")
