@@ -17,9 +17,11 @@ install refuses a newer one.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Mapping
 from importlib.metadata import entry_points
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, ClassVar, Self
 
 from huggingface_hub import snapshot_download
@@ -143,13 +145,13 @@ class ComponentConfig(BaseModel):
     ) -> None:
         """Write this config and the weights of each named module (e.g. ``{"module": model}``) to the folder ``path``.
 
-        Files are written in place. ``config.json`` is removed first and written last, so a save that fails partway
-        leaves a folder that does not load. Any ``<name>/model.safetensors`` not in ``modules`` is removed. A
-        ``README.md`` from :meth:`generate_model_card`, if any, is written when the folder has none. Other files are
-        left alone.
+        Files are written to a temporary folder inside ``path`` and moved into place at the end, so a save that fails
+        partway keeps the earlier one; only a crash during the moves leaves a folder that does not load. An overwrite
+        removes any ``<name>/model.safetensors`` not in ``modules``. A ``README.md`` from :meth:`generate_model_card`,
+        if any, is written when the folder has none. Other files are left alone.
 
         :raises FileExistsError: If ``path`` already holds a ``config.json`` and ``overwrite`` is `False`.
-        :raises ValueError: If a name is not a plain folder name or is ``config.json`` / ``README.md``.
+        :raises ValueError: If a name is not a plain folder name or is ``config.json`` / ``README.md`` in any case.
         :raises TypeError: If a value is not an ``nn.Module``.
         :raises PortabilityError: If the config holds a live object.
         """
@@ -159,28 +161,35 @@ class ComponentConfig(BaseModel):
         for name, module in modules.items():
             if name in ("", ".", "..") or Path(name).name != name:
                 raise ValueError(f"Module name {name!r} is not a plain folder name.")
-            if name in (CONFIG_NAME, "README.md"):
+            if name.lower() in (CONFIG_NAME, "readme.md"):  # lower: one file on a case-insensitive filesystem
                 raise ValueError(f"Module name {name!r} is taken by the export's own files.")
             if not isinstance(module, nn.Module):
                 raise TypeError(f"{name!r} is a {type(module).__name__}, not an nn.Module.")
         card = out / "README.md"
         new_card = None if card.exists() else self.generate_model_card()
         config = out / CONFIG_NAME
-        if config.exists() and not overwrite:
+        overwriting = config.exists()
+        if overwriting and not overwrite:
             raise FileExistsError(f"{config} already exists. Use overwrite=True.")
         out.mkdir(parents=True, exist_ok=True)
-        config.unlink(missing_ok=True)
-        for file in out.glob(f"*/{WEIGHTS_NAME}"):
-            if file.parent.name not in modules:
-                file.unlink()
-                if not any(file.parent.iterdir()):
-                    file.parent.rmdir()
-        for name, module in modules.items():
-            (out / name).mkdir(exist_ok=True)
-            save_model(module, str(out / name / WEIGHTS_NAME))
+        with TemporaryDirectory(dir=out, prefix=".save-") as stage:
+            for name, module in modules.items():
+                save_model(module, f"{stage}/{name}")
+            Path(stage, CONFIG_NAME).write_text(json.dumps(document, indent=2))
+            for name in modules:
+                (out / name).mkdir(exist_ok=True)
+            config.unlink(missing_ok=True)  # while the weights move, the folder does not load rather than mix saves
+            for name in modules:
+                os.replace(f"{stage}/{name}", out / name / WEIGHTS_NAME)
+            os.replace(Path(stage, CONFIG_NAME), config)
+        if overwriting:
+            for file in out.glob(f"*/{WEIGHTS_NAME}"):
+                if file.parent.name not in modules:
+                    file.unlink()
+                    if not any(file.parent.iterdir()):
+                        file.parent.rmdir()
         if new_card is not None:
             card.write_text(new_card)
-        config.write_text(json.dumps(document, indent=2))
 
     @classmethod
     def load_folder(cls, path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Self, Path]:
@@ -241,6 +250,8 @@ def component[C: ComponentConfig](type_id: str, *, version: int = 1) -> Callable
             raise TypeError(f"@component needs a ComponentConfig subclass, got {cls!r}.")
         if reserved := {"type", "version"} & cls.model_fields.keys():
             raise TypeError(f"{cls.__name__}: {sorted(reserved)} are reserved for the spec.")
+        if aliased := sorted(n for n, f in cls.model_fields.items() if f.alias or f.validation_alias):
+            raise TypeError(f"{cls.__name__}: {aliased} have aliases; a spec is keyed by field names.")
         existing = _REGISTRY.get(type_id)
         if existing is not None and existing is not cls:
             raise ValueError(f"type_id {type_id!r} already registered to {existing.__name__}.")

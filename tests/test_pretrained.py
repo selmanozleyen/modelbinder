@@ -97,8 +97,11 @@ def test_a_family_writes_its_own_model_card(tmp_path):
     assert (tmp_path / "README.md").read_text() == _Carded().generate_model_card()
 
 
-def test_overwrite_drops_modules_of_the_earlier_save(tmp_path):
+def test_only_an_overwrite_drops_weights_it_is_not_writing(tmp_path):
+    (tmp_path / "stray").mkdir()
+    (tmp_path / "stray" / "model.safetensors").write_bytes(b"not ours")
     _Model().save_folder(tmp_path, {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)})
+    assert (tmp_path / "stray" / "model.safetensors").read_bytes() == b"not ours"
     _Model().save_folder(tmp_path, {"module": nn.Linear(1, 1)}, overwrite=True)
     assert sorted(p.parent.name for p in tmp_path.glob("*/model.safetensors")) == ["module"]
     assert not (tmp_path / "old").exists()
@@ -137,17 +140,6 @@ class _Meta(nn.Module):
         self.register_buffer("w", torch.empty(2, device="meta"))
 
 
-def test_a_save_that_fails_partway_leaves_a_folder_that_does_not_load(tmp_path):
-    _Model(depth=2).save_folder(tmp_path, {"module": nn.Linear(1, 1)})
-    with pytest.raises(NotImplementedError):
-        _Model(depth=3).save_folder(tmp_path, {"ok": nn.Linear(1, 1), "meta": _Meta()}, overwrite=True)
-    with pytest.raises(FileNotFoundError, match="config.json"):
-        ComponentConfig.load_folder(tmp_path)
-    _Model(depth=3).save_folder(tmp_path)  # no spec left, so no overwrite needed
-    assert _Model.load_folder(tmp_path)[0] == _Model(depth=3)
-    assert list(tmp_path.glob("*/model.safetensors")) == []  # no weights left from either earlier save
-
-
 @pytest.mark.parametrize(
     ("modules", "overwrite", "error"),
     [
@@ -156,11 +148,22 @@ def test_a_save_that_fails_partway_leaves_a_folder_that_does_not_load(tmp_path):
         ({"a/b": nn.Linear(1, 1)}, True, ValueError),
         ({"module": {"w": torch.zeros(1)}}, True, TypeError),
         ({"config.json": nn.Linear(1, 1)}, True, ValueError),
+        ({"Config.JSON": nn.Linear(1, 1)}, True, ValueError),
         ({"README.md": nn.Linear(1, 1)}, True, ValueError),
+        ({"module": nn.Linear(1, 1), "meta": _Meta()}, True, NotImplementedError),
     ],
-    ids=["no_overwrite", "escaping_name", "nested_name", "not_a_module", "config_name", "card_name"],
+    ids=[
+        "no_overwrite",
+        "escaping_name",
+        "nested_name",
+        "not_a_module",
+        "config_name",
+        "config_name_other_case",
+        "card_name",
+        "fails_while_writing",
+    ],
 )
-def test_a_refused_save_writes_nothing(tmp_path, modules, overwrite, error):
+def test_a_failed_save_changes_nothing(tmp_path, modules, overwrite, error):
     path = tmp_path / "export"
     _Model(depth=2).save_folder(path, {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)})
     before = _files(path)

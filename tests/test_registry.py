@@ -182,23 +182,23 @@ def test_construction_is_validated(make):
         make()
 
 
-@component("tests.aliased", version=2)
-class _Aliased(ComponentConfig):
-    width: int = Field(alias="w")
+@component("tests.counted", version=2)
+class _Counted(ComponentConfig):
+    width: int
 
     @model_validator(mode="after")
-    def _count(self) -> _Aliased:
-        _ALIASED_CALLS.append(self.width)
+    def _count(self) -> _Counted:
+        _COUNTED_CALLS.append(self.width)
         return self
 
 
-_ALIASED_CALLS: list[int] = []
+_COUNTED_CALLS: list[int] = []
 
 
 def test_an_older_spec_of_the_class_itself_is_validated_once():
-    _ALIASED_CALLS.clear()
-    loaded = _Aliased.from_spec({"type": "tests.aliased", "version": 1, "w": 2})
-    assert _ALIASED_CALLS == [2]
+    _COUNTED_CALLS.clear()
+    loaded = _Counted.from_spec({"type": "tests.counted", "version": 1, "width": 2})
+    assert _COUNTED_CALLS == [2]
     assert loaded.width == 2
 
 
@@ -230,8 +230,10 @@ def test_an_unregistered_subclass_has_no_spec():
     ("type_id", "version", "fields", "error", "match"),
     [
         ("tests.widget", 1, {}, ValueError, "already registered"),
-        ("tests.reserved_type", 1, {"type": str}, TypeError, "reserved"),
-        ("tests.reserved_version", 1, {"version": str}, TypeError, "reserved"),
+        ("tests.reserved_type", 1, {"type": "x"}, TypeError, "reserved"),
+        ("tests.reserved_version", 1, {"version": "x"}, TypeError, "reserved"),
+        ("tests.aliased", 1, {"width": Field(1, alias="w")}, TypeError, "aliases"),
+        ("tests.validation_aliased", 1, {"width": Field(1, validation_alias="w")}, TypeError, "aliases"),
         ("tests.version_zero", 0, {}, TypeError, "positive integer"),
         ("tests.version_bool", True, {}, TypeError, "positive integer"),
     ],
@@ -239,12 +241,14 @@ def test_an_unregistered_subclass_has_no_spec():
         "duplicate",
         "reserved_type",
         "reserved_version",
+        "aliased",
+        "validation_aliased",
         "version_zero",
         "version_bool",
     ],
 )
 def test_bad_registrations_are_refused(type_id, version, fields, error, match):
-    namespace = {"__module__": __name__, "__annotations__": fields, **dict.fromkeys(fields, "x")}
+    namespace = {"__module__": __name__, "__annotations__": dict.fromkeys(fields, Any), **fields}
     with pytest.raises(error, match=match):
         component(type_id, version=version)(type("_Bad", (ComponentConfig,), namespace))
 

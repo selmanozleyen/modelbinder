@@ -41,10 +41,12 @@ and this project adheres to [Semantic Versioning][].
   `spec.save_folder(path, modules)`, leaving the `*_pretrained` names to the methods packages write for their
   users. It takes modules (`{"module": model.module}`) instead of state dicts and writes each with
   `safetensors.torch.save_model`, so tied weights are written once instead of refused
-- Breaking: a save writes in place. `config.json` is removed first and written last, so a save that fails partway
-  leaves a folder that does not load; 0.2 kept the earlier files. Every `<name>/model.safetensors` not being written
-  is removed. modelbinder no longer writes a `README.md` model card of its own; the one `generate_model_card` returns is written only if the folder has none. Module names `config.json` and
-  `README.md` are refused
+- A save writes its files to a temporary folder inside the export and moves them into place at the end, so a save
+  that fails partway keeps the earlier one. An overwrite removes every `<name>/model.safetensors` not being written
+- Breaking: modelbinder no longer writes a `README.md` model card of its own; the one `generate_model_card` returns
+  is written only if the folder has none. Module names `config.json` and `README.md` are refused, in any case
+- Breaking: `@component` refuses a config whose fields have aliases. A spec is keyed by field names, so such a
+  config could not be saved
 
 ## [0.2.0] - 2026-11-26
 
