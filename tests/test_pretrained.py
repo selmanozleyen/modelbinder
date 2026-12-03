@@ -44,6 +44,13 @@ def test_round_trips_spec_and_modules(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["README.md", "config.json", "module"]
 
 
+def test_loads_as_the_expected_family(tmp_path):
+    save_pretrained(tmp_path, _Model())
+    assert load_pretrained(tmp_path, _Model)[0] == _Model()
+    with pytest.raises(TypeError, match=r"holds a _Model, not a _Head"):
+        load_pretrained(tmp_path, _Head)
+
+
 def test_tied_weights_are_written_once_and_stay_tied(tmp_path):
     model = _Tied()
     save_pretrained(tmp_path, _Model(), {"module": model})

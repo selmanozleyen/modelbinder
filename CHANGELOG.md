@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning][].
   from a newer version raises, and an older one is validated with its version in the validation context as
   `"spec_version"`, so a `model_validator(mode="before")` can convert its fields. Specs without a version, as 0.2.0
   wrote them, read as version 1. `version` is reserved like `type`
+- `load_pretrained(path, cls)` raises `TypeError` when the folder holds a spec that is not a `cls`, and the result is
+  typed as `cls`. The package ships `py.typed`
 - Tutorial notebook: a linear regression saved and loaded, and renaming a field with and without reading older specs
 - `load_module(module, folder, name="module", strict=True)` loads one saved module's weights into a built module
   through `safetensors.torch.load_model`

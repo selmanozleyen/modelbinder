@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 import pytest
-from pydantic import ValidationError, ValidationInfo, model_validator
+from pydantic import Field, ValidationError, ValidationInfo, model_validator
 
 from modelbinder.registry import Component, PortabilityError, component
 
@@ -187,9 +187,32 @@ class _RenamedHolder(Component):
     inner: _Renamed
 
 
+@component("tests.aliased", version=2)
+class _Aliased(Component):
+    width: int = Field(alias="w")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _count(cls, fields: Any) -> Any:
+        _ALIASED_CALLS.append(fields)
+        return fields
+
+
+_ALIASED_CALLS: list[Any] = []
+
+
+def test_an_older_spec_of_the_class_itself_is_validated_once():
+    _ALIASED_CALLS.clear()
+    loaded = _Aliased.from_spec({"type": "tests.aliased", "version": 1, "w": 2})
+    assert len(_ALIASED_CALLS) == 1
+    assert loaded == _Aliased(w=2)
+
+
 def test_validators_see_the_version_of_the_spec_being_read():
     v1 = {"type": "tests.renamed", "version": 1, "size": 2}
-    assert Component.from_spec(v1) == _Renamed.from_spec(v1) == _Renamed(**v1) == _Renamed(width=2)
+    assert Component.from_spec(v1) == _Renamed.from_spec(v1) == _Renamed(width=2)
+    with pytest.raises(ValidationError, match="instance of _Renamed"):
+        _Renamed(**v1)
     with pytest.raises(ValidationError, match="size"):
         Component.from_spec({**v1, "version": 2})
     with pytest.raises(ValidationError, match="size"):

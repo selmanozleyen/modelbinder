@@ -15,7 +15,7 @@ import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, overload
 
 from huggingface_hub import snapshot_download
 from safetensors.torch import load_model, save_model
@@ -71,17 +71,30 @@ def save_pretrained(
     (out / "README.md").write_text(_model_card(document))
 
 
-def load_pretrained(path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Component, Path]:
+@overload
+def load_pretrained(path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Component, Path]: ...
+@overload
+def load_pretrained[C: Component](
+    path_or_repo_id: str | Path, cls: type[C], *, revision: str | None = None
+) -> tuple[C, Path]: ...
+def load_pretrained(
+    path_or_repo_id: str | Path, cls: type[Component] = Component, *, revision: str | None = None
+) -> tuple[Component, Path]:
     """The spec saved in a local folder, or in a Hub repo (``"org/name"``), and the local folder holding it.
 
     Build the modules from the spec, then fill each with :func:`load_module`.
+
+    :raises TypeError: If the spec is not a ``cls``.
     """
     src = Path(path_or_repo_id)
     if not src.is_dir():
         if isinstance(path_or_repo_id, Path) or src.exists() or str(path_or_repo_id).startswith((".", "/", "~")):
             raise FileNotFoundError(f"No saved folder at {src}.")
         src = Path(snapshot_download(str(path_or_repo_id), revision=revision))
-    return Component.from_spec(json.loads((src / CONFIG_NAME).read_text())), src
+    spec = Component.from_spec(json.loads((src / CONFIG_NAME).read_text()))
+    if not isinstance(spec, cls):
+        raise TypeError(f"{path_or_repo_id} holds a {type(spec).__name__}, not a {cls.__name__}.")
+    return spec, src
 
 
 def load_module(module: nn.Module, folder: str | Path, name: str = "module", *, strict: bool = True) -> nn.Module:

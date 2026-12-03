@@ -78,9 +78,9 @@ class Component(BaseModel):
             context = {**(context or {}), SPEC_VERSION: version, _SPEC_FIELDS: fields}
         if target is not cls:
             return target.model_validate(fields, context=context)  # pyright: ignore[reportReturnType]
-        if context is not info.context:  # the handler keeps the outer context, so read the old fields once first
-            fields = dict(target.model_validate(fields, context=context))
-        return handler(fields)  # fills ``self`` when called from ``__init__``
+        if context is not info.context:  # the handler keeps the outer context; ``__init__`` refuses the instance
+            return handler(target.model_validate(fields, context=context))
+        return handler(fields)
 
     @model_serializer(mode="wrap")
     def _tag(self, handler: Callable[[Self], dict[str, Any]]) -> dict[str, Any]:
@@ -141,6 +141,7 @@ def component[C: Component](type_id: str, *, version: int = 1) -> Callable[[type
     registers an older one refuses them. Bump it when the fields change. A spec written at an older version is
     validated with that version in the validation context under ``"spec_version"``, so a
     ``model_validator(mode="before")`` can convert its fields. A current spec, or a config built in code, has none.
+    Read an older spec with :meth:`Component.from_spec`; the constructor refuses it.
     """
     if not isinstance(type_id, str) or not type_id:
         raise TypeError("type_id must be a non-empty string.")
