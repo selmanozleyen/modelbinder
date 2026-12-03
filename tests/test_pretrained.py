@@ -105,45 +105,6 @@ def test_overwrite_drops_modules_of_the_earlier_save(tmp_path):
     assert not (tmp_path / "old").exists()
 
 
-def test_overwrite_keeps_the_backup_if_rollback_fails(tmp_path, monkeypatch):
-    path = tmp_path / "export"
-    save_pretrained(path, _Model(depth=2), {"module": nn.Linear(1, 1)})
-    config = (path / "config.json").read_bytes()
-    others = {name: (path / name).read_bytes() for name in ("README.md", "module/model.safetensors")}
-    replace = pretrained.os.replace
-
-    def fail_config_replace(source, destination):
-        if Path(destination) == path / "config.json":
-            raise OSError("failed to replace config")
-        replace(source, destination)
-
-    monkeypatch.setattr(pretrained.os, "replace", fail_config_replace)
-    with pytest.raises(OSError, match="failed to replace config") as error:
-        save_pretrained(path, _Model(depth=3), overwrite=True)
-
-    backup = tmp_path / ".export.modelbinder-save" / "previous"
-    assert str(backup) in error.value.__notes__[0]
-    assert (backup / "config.json").read_bytes() == config
-    assert {name: (path / name).read_bytes() for name in others} == others  # the other restores still ran
-    monkeypatch.setattr(pretrained.os, "replace", replace)
-    with pytest.raises(FileExistsError, match="one was interrupted"):
-        save_pretrained(path, _Model(depth=3), overwrite=True)
-
-
-def test_concurrent_save_cannot_replace_the_same_export(tmp_path, monkeypatch):
-    path = tmp_path / "export"
-    serialize = pretrained.save_model
-
-    def try_second_save(module, filename, *, metadata):
-        with pytest.raises(FileExistsError, match="modelbinder-save"):
-            save_pretrained(path, _Model(depth=3), overwrite=True)
-        serialize(module, filename, metadata=metadata)
-
-    monkeypatch.setattr(pretrained, "save_model", try_second_save)
-    save_pretrained(path, _Model(depth=2), {"module": nn.Linear(1, 1)})
-    assert _Model.load_pretrained(path)[0] == _Model(depth=2)
-
-
 def test_a_home_relative_folder_is_expanded(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     save_pretrained("~/exp", _Model())
@@ -181,53 +142,33 @@ class _Meta(nn.Module):
         self.register_buffer("w", torch.empty(2, device="meta"))
 
 
-def _block(path: Path, monkeypatch) -> None:
-    (path / "blocked").write_text("unrelated file")
-
-
-def _fail_config_publish(path: Path, monkeypatch) -> None:
-    replace = pretrained.os.replace
-
-    def fail(source, destination):
-        if Path(source).parent.name == "new" and Path(destination) == path / "config.json":
-            raise OSError("failed to publish config")
-        replace(source, destination)
-
-    monkeypatch.setattr(pretrained.os, "replace", fail)
+def test_a_save_that_fails_partway_leaves_a_folder_that_does_not_load(tmp_path):
+    save_pretrained(tmp_path, _Model(depth=2), {"module": nn.Linear(1, 1)})
+    with pytest.raises(NotImplementedError):
+        save_pretrained(tmp_path, _Model(depth=3), {"ok": nn.Linear(1, 1), "meta": _Meta()}, overwrite=True)
+    with pytest.raises(FileNotFoundError, match="config.json"):
+        ComponentConfig.load_pretrained(tmp_path)
+    save_pretrained(tmp_path, _Model(depth=3))  # no spec left, so no overwrite needed
+    assert _Model.load_pretrained(tmp_path)[0] == _Model(depth=3)
 
 
 @pytest.mark.parametrize(
-    ("modules", "setup", "overwrite", "error"),
+    ("modules", "overwrite", "error"),
     [
-        ({}, None, False, FileExistsError),
-        ({"../escape": nn.Linear(1, 1)}, None, True, ValueError),
-        ({"a/b": nn.Linear(1, 1)}, None, True, ValueError),
-        ({"module": {"w": torch.zeros(1)}}, None, True, TypeError),
-        ({"config.json": nn.Linear(1, 1)}, None, True, ValueError),
-        ({"README.md": nn.Linear(1, 1)}, None, True, ValueError),
-        ({"ok": nn.Linear(1, 1), "meta": _Meta()}, None, True, NotImplementedError),
-        ({"blocked": nn.Linear(1, 1)}, _block, True, FileExistsError),
-        ({"new_module": nn.Linear(1, 1)}, _fail_config_publish, True, OSError),
+        ({}, False, FileExistsError),
+        ({"../escape": nn.Linear(1, 1)}, True, ValueError),
+        ({"a/b": nn.Linear(1, 1)}, True, ValueError),
+        ({"module": {"w": torch.zeros(1)}}, True, TypeError),
+        ({"config.json": nn.Linear(1, 1)}, True, ValueError),
+        ({"README.md": nn.Linear(1, 1)}, True, ValueError),
     ],
-    ids=[
-        "no_overwrite",
-        "escaping_name",
-        "nested_name",
-        "not_a_module",
-        "config_name",
-        "card_name",
-        "unwritable_weights",
-        "blocked_module_path",
-        "publish_fails_midway",
-    ],
+    ids=["no_overwrite", "escaping_name", "nested_name", "not_a_module", "config_name", "card_name"],
 )
-def test_a_bad_save_leaves_the_earlier_save_intact(tmp_path, monkeypatch, modules, setup, overwrite, error):
+def test_a_refused_save_writes_nothing(tmp_path, modules, overwrite, error):
     path = tmp_path / "export"
     save_pretrained(path, _Model(depth=2), {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)})
-    if setup is not None:
-        setup(path, monkeypatch)
     before = _files(path)
     with pytest.raises(error):
         save_pretrained(path, _Model(depth=3), modules, overwrite=overwrite)
     assert _files(path) == before
-    assert list(tmp_path.iterdir()) == [path]  # no staging folder, nothing written outside
+    assert list(tmp_path.iterdir()) == [path]

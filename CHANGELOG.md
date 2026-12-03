@@ -36,12 +36,10 @@ and this project adheres to [Semantic Versioning][].
   `load_module`
 - Breaking: `save_pretrained(path, spec, modules)` takes modules (`{"module": model.module}`) instead of state dicts
   and writes each with `safetensors.torch.save_model` (with `format: pt`), so tied weights are written once instead
-  of refused. A save stages its files in `.<name>.modelbinder-save` next to the export and rolls back if publishing
-  raises; if a rollback fails, the earlier files stay there. While that directory exists, saves to the same path
-  raise `FileExistsError`. Module names `config.json` and `README.md` are refused. Both `save_pretrained` and `load_pretrained` expand a leading `~`
-- Breaking: a type id is `"<package>.<name>"`, namespaced by the top-level package of the module that registers it
-  (`@component("sckitflow.model")` in `sckitflow`); `@component` raises otherwise. Classes defined in `__main__`
-  may use any namespace. Rename un-namespaced ids such as `"model"`; folders saved under the old ids no longer load
+  of refused. Like `huggingface_hub`, it writes in place: `config.json` is removed first and written last, so a
+  save that fails partway leaves a folder that does not load. Weights of modules the new save drops are removed.
+  Module names `config.json` and `README.md` are refused. Both `save_pretrained` and `load_pretrained` expand a
+  leading `~`
 
 ## [0.2.0] - 2026-11-26
 

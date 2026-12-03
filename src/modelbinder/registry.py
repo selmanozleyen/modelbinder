@@ -1,9 +1,9 @@
 """The component registry and portable specs for modelbinder, on pydantic.
 
 A :class:`ComponentConfig` is a frozen pydantic model, registered under a stable ``type_id`` with :func:`component`.
-A type id is namespaced by the top-level package that registers it, e.g. ``"sckitflow.model"``. A package makes its
-components loadable before it is imported by naming, in the ``modelbinder.components`` entry-point group, the module
-that registers them, under its namespace::
+Name a type id ``"<package>.<name>"``, e.g. ``"sckitflow.model"``. A package makes its components loadable before it
+is imported by naming, in the ``modelbinder.components`` entry-point group, the module that registers them, under the
+part of the id before the first dot::
 
     [project.entry-points."modelbinder.components"]
     sckitflow = "sckitflow"
@@ -164,8 +164,8 @@ def _discover(type_id: str) -> type[ComponentConfig]:
 def component[C: ComponentConfig](type_id: str, *, version: int = 1) -> Callable[[type[C]], type[C]]:
     """Register a `ComponentConfig` subclass under ``type_id``, the stable name its specs carry.
 
-    ``type_id`` is ``"<package>.<name>"``, where ``<package>`` is the top-level package of the class's module (any
-    namespace is allowed in ``__main__``, e.g. a notebook). Specs are written at ``version``, and an install that
+    Name it ``"<package>.<name>"``, so the ``<package>`` entry point can find it. Specs are written at ``version``,
+    and an install that
     registers an older one refuses them. Bump it when the fields change, and override
     :meth:`ComponentConfig.migrate_spec` if older specs need conversion.
     """
@@ -177,12 +177,6 @@ def component[C: ComponentConfig](type_id: str, *, version: int = 1) -> Callable
     def register(cls: type[C]) -> type[C]:
         if not (isinstance(cls, type) and issubclass(cls, ComponentConfig)):
             raise TypeError(f"@component needs a ComponentConfig subclass, got {cls!r}.")
-        package = cls.__module__.partition(".")[0]
-        namespace, dot, name = type_id.partition(".")
-        if not (dot and name) or (namespace != package and package != "__main__"):
-            raise ValueError(
-                f"type_id {type_id!r} must be '{package}.<name>', namespaced by the package that registers it."
-            )
         if reserved := {"type", "version"} & cls.model_fields.keys():
             raise TypeError(f"{cls.__name__}: {sorted(reserved)} are reserved for the spec.")
         existing = _REGISTRY.get(type_id)

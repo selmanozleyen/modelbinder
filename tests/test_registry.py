@@ -229,9 +229,6 @@ def test_an_unregistered_subclass_has_no_spec():
 @pytest.mark.parametrize(
     ("type_id", "version", "fields", "error", "match"),
     [
-        ("widget2", 1, {}, ValueError, "must be 'tests.<name>'"),
-        ("other_pkg.widget", 1, {}, ValueError, "must be 'tests.<name>'"),
-        ("tests.", 1, {}, ValueError, "must be 'tests.<name>'"),
         ("tests.widget", 1, {}, ValueError, "already registered"),
         ("tests.reserved_type", 1, {"type": str}, TypeError, "reserved"),
         ("tests.reserved_version", 1, {"version": str}, TypeError, "reserved"),
@@ -239,9 +236,6 @@ def test_an_unregistered_subclass_has_no_spec():
         ("tests.version_bool", True, {}, TypeError, "positive integer"),
     ],
     ids=[
-        "no_namespace",
-        "foreign_namespace",
-        "empty_name",
         "duplicate",
         "reserved_type",
         "reserved_version",
