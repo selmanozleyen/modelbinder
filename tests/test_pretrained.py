@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 import torch
-from huggingface_hub import ModelCard
 from pydantic import ValidationError
 from safetensors import safe_open
 from torch import nn
@@ -46,7 +45,7 @@ def test_round_trips_spec_and_modules(tmp_path):
     loaded, folder = ComponentConfig.load_folder(tmp_path)
     assert loaded == spec and folder == tmp_path
     torch.testing.assert_close(load_module(nn.Linear(3, 2), folder).state_dict(), linear.state_dict(), rtol=0, atol=0)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["README.md", "config.json", "module"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json", "module"]  # no model card by default
 
 
 def test_loads_as_the_expected_family(tmp_path):
@@ -87,25 +86,15 @@ def test_loading_into_other_keys_fails_unless_not_strict(tmp_path):
         load_module(nn.Linear(3, 2), tmp_path, "ema")
 
 
-def test_model_card_tags_every_type(tmp_path):
-    _Model().save_folder(tmp_path)
-    card = ModelCard.load(tmp_path / "README.md")
-    assert card.data.to_dict() == {
-        "library_name": "modelbinder",
-        "tags": ["modelbinder", "tests.pretrained.head", "tests.pretrained.model"],
-    }
-
-
 @component("tests.pretrained.carded")
 class _Carded(ComponentConfig):
-    def generate_model_card(self) -> ModelCard:
-        return ModelCard("---\nlibrary_name: mypkg\n---\n\nLoad with `mypkg.load(repo_id)`.\n")
+    def generate_model_card(self) -> str:
+        return "---\nlibrary_name: mypkg\n---\n\nLoad with `mypkg.load(repo_id)`.\n"
 
 
 def test_a_family_writes_its_own_model_card(tmp_path):
     _Carded().save_folder(tmp_path)
-    card = ModelCard.load(tmp_path / "README.md")
-    assert card.data.to_dict() == {"library_name": "mypkg"} and "mypkg.load" in card.text
+    assert (tmp_path / "README.md").read_text() == _Carded().generate_model_card()
 
 
 def test_overwrite_drops_modules_of_the_earlier_save(tmp_path):
@@ -135,9 +124,9 @@ def test_a_missing_local_folder_is_not_sent_to_the_hub(tmp_path, monkeypatch, mi
 
 def test_keeps_an_existing_model_card_and_files_it_did_not_write(tmp_path):
     (tmp_path / "README.md").write_text("my card")
-    _Model().save_folder(tmp_path, {"old": nn.Linear(1, 1)})
+    _Carded().save_folder(tmp_path, {"old": nn.Linear(1, 1)})
     (tmp_path / "old" / "notes.txt").write_text("mine")
-    _Model(depth=2).save_folder(tmp_path, overwrite=True)
+    _Carded().save_folder(tmp_path, overwrite=True)
     assert (tmp_path / "README.md").read_text() == "my card"
     assert sorted(p.name for p in (tmp_path / "old").iterdir()) == ["notes.txt"]
 

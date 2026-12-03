@@ -22,7 +22,7 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any, ClassVar, Self
 
-from huggingface_hub import ModelCard, ModelCardData, snapshot_download
+from huggingface_hub import snapshot_download
 from pydantic import BaseModel, ConfigDict, ValidationInfo, model_serializer, model_validator
 from pydantic_core import PydanticSerializationError
 from safetensors.torch import save_model
@@ -131,15 +131,12 @@ class ComponentConfig(BaseModel):
             raise ValueError("A spec is a mapping with a 'type'.")
         return cls.model_validate(spec)
 
-    def generate_model_card(self) -> ModelCard:
-        """The ``README.md`` that :meth:`save_folder` writes into a folder that has none.
+    def generate_model_card(self) -> str | None:
+        """The ``README.md`` that :meth:`save_folder` writes into a folder that has none; `None` writes no card.
 
-        Override it to describe a family's models, e.g. to set ``card.data.library_name`` and say how your package
-        loads them.
+        Override it to describe a family's models, e.g. with a ``library_name`` and how your package loads them.
         """
-        data = ModelCardData(library_name="modelbinder", tags=["modelbinder", *sorted(_types(self.to_spec()))])
-        load = "Load with `modelbinder.registry.ComponentConfig.load_folder(repo_id)`."
-        return ModelCard(f"---\n{data.to_yaml()}\n---\n\n{load}\n")
+        return None
 
     def save_folder(
         self, path: str | Path, modules: Mapping[str, nn.Module] | None = None, *, overwrite: bool = False
@@ -148,7 +145,8 @@ class ComponentConfig(BaseModel):
 
         Files are written in place. ``config.json`` is removed first and written last, so a save that fails partway
         leaves a folder that does not load. Any ``<name>/model.safetensors`` not in ``modules`` is removed. A
-        ``README.md`` from :meth:`generate_model_card` is written if the folder has none. Other files are left alone.
+        ``README.md`` from :meth:`generate_model_card`, if any, is written when the folder has none. Other files are
+        left alone.
 
         :raises FileExistsError: If ``path`` already holds a ``config.json`` and ``overwrite`` is `False`.
         :raises ValueError: If a name is not a plain folder name or is ``config.json`` / ``README.md``.
@@ -181,7 +179,7 @@ class ComponentConfig(BaseModel):
             (out / name).mkdir(exist_ok=True)
             save_model(module, str(out / name / WEIGHTS_NAME))
         if new_card is not None:
-            new_card.save(card)
+            card.write_text(new_card)
         config.write_text(json.dumps(document, indent=2))
 
     @classmethod
@@ -251,13 +249,3 @@ def component[C: ComponentConfig](type_id: str, *, version: int = 1) -> Callable
         return cls
 
     return register
-
-
-def _types(value: Any) -> set[str]:
-    """Every component type a spec names, nested ones included."""
-    if isinstance(value, Mapping):
-        own = {value["type"]} if isinstance(value.get("type"), str) else set()
-        return own.union(*(_types(v) for v in value.values()))
-    if isinstance(value, list):
-        return set().union(*(_types(v) for v in value))
-    return set()

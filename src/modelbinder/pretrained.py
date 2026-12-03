@@ -1,7 +1,7 @@
 """Load a module's weights from a folder in the Hugging Face Hub layout.
 
-A folder holds ``config.json`` (the spec), one ``<name>/model.safetensors`` per module and a ``README.md``
-model card. :meth:`~modelbinder.registry.ComponentConfig.save_folder` writes one and
+A folder holds ``config.json`` (the spec), one ``<name>/model.safetensors`` per module and, if the config's family
+writes one, a ``README.md`` model card. :meth:`~modelbinder.registry.ComponentConfig.save_folder` writes one and
 :meth:`~modelbinder.registry.ComponentConfig.load_folder` reads its config. Weights go through
 ``safetensors.torch.save_model`` and ``load_model``, so tied weights are written once and stay tied in a module built
 tied.

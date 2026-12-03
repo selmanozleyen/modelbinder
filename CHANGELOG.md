@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning][].
   validation. Nested configs migrate independently
 - `ComponentConfig.load_folder(path_or_repo_id, *, revision=None)` returns `(config, folder)`. Called on a config
   family, it requires that family and is typed as it
-- `ComponentConfig.generate_model_card()` returns the `huggingface_hub.ModelCard` that `save_folder` writes as
-  `README.md`; override it to set a family's library name and loading instructions
+- `ComponentConfig.generate_model_card()` returns the `README.md` text that `save_folder` writes, or `None` for no
+  card; override it to give a family's models a card with its library name and loading instructions
 - `load_module(module, folder, name="module", *, strict=True)` loads one saved module's weights into a built module
   through `safetensors.torch.load_model`
 - The package ships `py.typed`
@@ -43,7 +43,7 @@ and this project adheres to [Semantic Versioning][].
   `safetensors.torch.save_model`, so tied weights are written once instead of refused
 - Breaking: a save writes in place. `config.json` is removed first and written last, so a save that fails partway
   leaves a folder that does not load; 0.2 kept the earlier files. Every `<name>/model.safetensors` not being written
-  is removed. The `README.md` model card, from `generate_model_card`, is written only if the folder has none. Module names `config.json` and
+  is removed. modelbinder no longer writes a `README.md` model card of its own; the one `generate_model_card` returns is written only if the folder has none. Module names `config.json` and
   `README.md` are refused
 
 ## [0.2.0] - 2026-11-26
