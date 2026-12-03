@@ -11,7 +11,7 @@ from safetensors import safe_open
 from torch import nn
 
 from modelbinder import registry
-from modelbinder.pretrained import load_module, save_folder
+from modelbinder.pretrained import load_module
 from modelbinder.registry import ComponentConfig, component
 
 
@@ -40,7 +40,7 @@ def _files(path: Path) -> dict[Path, bytes | None]:
 
 def test_round_trips_spec_and_modules(tmp_path):
     spec, linear = _Model(depth=3), nn.Linear(3, 2)
-    save_folder(tmp_path, spec, {"module": linear})
+    spec.save_folder(tmp_path, {"module": linear})
 
     loaded, folder = ComponentConfig.load_folder(tmp_path)
     assert loaded == spec and folder == tmp_path
@@ -49,14 +49,14 @@ def test_round_trips_spec_and_modules(tmp_path):
 
 
 def test_loads_as_the_expected_family(tmp_path):
-    save_folder(tmp_path, _Model())
+    _Model().save_folder(tmp_path)
     assert _Model.load_folder(tmp_path)[0] == _Model()
     with pytest.raises(ValidationError, match="is not a _Head"):
         _Head.load_folder(tmp_path)
 
 
 def test_loads_a_hub_snapshot_at_the_requested_revision(tmp_path, monkeypatch):
-    save_folder(tmp_path, _Model())
+    _Model().save_folder(tmp_path)
 
     def snapshot_download(repo_id, *, revision):
         assert (repo_id, revision) == ("org/model", "test-revision")
@@ -68,7 +68,7 @@ def test_loads_a_hub_snapshot_at_the_requested_revision(tmp_path, monkeypatch):
 
 def test_tied_weights_are_written_once_and_stay_tied(tmp_path):
     model = _Tied()
-    save_folder(tmp_path, _Model(), {"module": model})
+    _Model().save_folder(tmp_path, {"module": model})
     with safe_open(tmp_path / "module" / "model.safetensors", "pt") as f:
         assert len(list(f.keys())) == 1
     torch.testing.assert_close(load_module(_Tied(), tmp_path).state_dict(), model.state_dict(), rtol=0, atol=0)
@@ -76,7 +76,7 @@ def test_tied_weights_are_written_once_and_stay_tied(tmp_path):
 
 def test_loading_into_other_keys_fails_unless_not_strict(tmp_path):
     linear = nn.Linear(3, 2)
-    save_folder(tmp_path, _Model(), {"module": linear})
+    _Model().save_folder(tmp_path, {"module": linear})
     with pytest.raises(RuntimeError, match="Unexpected key"):
         load_module(nn.Linear(3, 2, bias=False), tmp_path)
     no_bias = nn.Linear(3, 2, bias=False)
@@ -87,7 +87,7 @@ def test_loading_into_other_keys_fails_unless_not_strict(tmp_path):
 
 
 def test_model_card_tags_every_type(tmp_path):
-    save_folder(tmp_path, _Model())
+    _Model().save_folder(tmp_path)
     card = (tmp_path / "README.md").read_text()
     assert "library_name: modelbinder" in card
     for tag in ("modelbinder", "tests.pretrained.model", "tests.pretrained.head"):
@@ -95,16 +95,10 @@ def test_model_card_tags_every_type(tmp_path):
 
 
 def test_overwrite_drops_modules_of_the_earlier_save(tmp_path):
-    save_folder(tmp_path, _Model(), {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)})
-    save_folder(tmp_path, _Model(), {"module": nn.Linear(1, 1)}, overwrite=True)
+    _Model().save_folder(tmp_path, {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)})
+    _Model().save_folder(tmp_path, {"module": nn.Linear(1, 1)}, overwrite=True)
     assert sorted(p.parent.name for p in tmp_path.glob("*/model.safetensors")) == ["module"]
     assert not (tmp_path / "old").exists()
-
-
-def test_a_home_relative_folder_is_expanded(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    save_folder("~/exp", _Model())
-    assert _Model.load_folder("~/exp") == (_Model(), tmp_path / "exp")
 
 
 @pytest.mark.parametrize(
@@ -120,16 +114,18 @@ def test_a_home_relative_folder_is_expanded(tmp_path, monkeypatch):
 )
 def test_a_missing_local_folder_is_not_sent_to_the_hub(tmp_path, monkeypatch, missing):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(registry, "snapshot_download", None)  # a call would fail here, not reach the network
     with pytest.raises(FileNotFoundError, match="No saved folder"):
         ComponentConfig.load_folder(missing(tmp_path))
 
 
-def test_leaves_a_folder_it_did_not_save_alone(tmp_path):
-    (tmp_path / "other").mkdir()
-    (tmp_path / "other" / "model.safetensors").write_text("not ours")
-    save_folder(tmp_path, _Model())
-    assert (tmp_path / "other" / "model.safetensors").read_text() == "not ours"
+def test_keeps_an_existing_model_card_and_files_it_did_not_write(tmp_path):
+    (tmp_path / "README.md").write_text("my card")
+    _Model().save_folder(tmp_path, {"old": nn.Linear(1, 1)})
+    (tmp_path / "old" / "notes.txt").write_text("mine")
+    _Model(depth=2).save_folder(tmp_path, overwrite=True)
+    assert (tmp_path / "README.md").read_text() == "my card"
+    assert sorted(p.name for p in (tmp_path / "old").iterdir()) == ["notes.txt"]
 
 
 class _Meta(nn.Module):
@@ -139,13 +135,14 @@ class _Meta(nn.Module):
 
 
 def test_a_save_that_fails_partway_leaves_a_folder_that_does_not_load(tmp_path):
-    save_folder(tmp_path, _Model(depth=2), {"module": nn.Linear(1, 1)})
+    _Model(depth=2).save_folder(tmp_path, {"module": nn.Linear(1, 1)})
     with pytest.raises(NotImplementedError):
-        save_folder(tmp_path, _Model(depth=3), {"ok": nn.Linear(1, 1), "meta": _Meta()}, overwrite=True)
+        _Model(depth=3).save_folder(tmp_path, {"ok": nn.Linear(1, 1), "meta": _Meta()}, overwrite=True)
     with pytest.raises(FileNotFoundError, match="config.json"):
         ComponentConfig.load_folder(tmp_path)
-    save_folder(tmp_path, _Model(depth=3))  # no spec left, so no overwrite needed
+    _Model(depth=3).save_folder(tmp_path)  # no spec left, so no overwrite needed
     assert _Model.load_folder(tmp_path)[0] == _Model(depth=3)
+    assert list(tmp_path.glob("*/model.safetensors")) == []  # no weights left from either earlier save
 
 
 @pytest.mark.parametrize(
@@ -162,9 +159,9 @@ def test_a_save_that_fails_partway_leaves_a_folder_that_does_not_load(tmp_path):
 )
 def test_a_refused_save_writes_nothing(tmp_path, modules, overwrite, error):
     path = tmp_path / "export"
-    save_folder(path, _Model(depth=2), {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)})
+    _Model(depth=2).save_folder(path, {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)})
     before = _files(path)
     with pytest.raises(error):
-        save_folder(path, _Model(depth=3), modules, overwrite=overwrite)
+        _Model(depth=3).save_folder(path, modules, overwrite=overwrite)
     assert _files(path) == before
     assert list(tmp_path.iterdir()) == [path]

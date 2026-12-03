@@ -14,8 +14,8 @@ and this project adheres to [Semantic Versioning][].
 
 - A spec whose type is not registered yet loads the module that the ``modelbinder.components`` entry point of its
   namespace names, e.g. `[project.entry-points."modelbinder.components"] sckitflow = "sckitflow"`. Only modules
-  installed packages register there are imported, never a path read from a spec; with none, the error names the
-  namespace to install
+  installed packages register there are imported, never a path read from a spec. An entry point that fails to
+  import raises its `ImportError`. An unknown type lists the types its namespace registers, if any
 - `ComponentConfig.migrate_spec(fields, from_version=...)`: override it to convert an older spec's fields before
   validation. Nested configs migrate independently
 - `ComponentConfig.load_folder(path_or_repo_id, *, revision=None)` returns `(config, folder)`. Called on a config
@@ -35,13 +35,14 @@ and this project adheres to [Semantic Versioning][].
 - Breaking: the module-level `pretrained.load_pretrained` is removed; use `ComponentConfig.load_folder`, which
   returns `(config, folder)` instead of `(spec, states)`. Build the modules from the config and fill them with
   `load_module`
-- Breaking: `save_pretrained` is renamed `save_folder`, leaving the `*_pretrained` names to the methods packages
-  write for their users. `save_folder(path, spec, modules)` takes modules (`{"module": model.module}`) instead of state dicts
-  and writes each with `safetensors.torch.save_model` (with `format: pt`), so tied weights are written once instead
-  of refused. Like `huggingface_hub`, it writes in place: `config.json` is removed first and written last, so a
-  save that fails partway leaves a folder that does not load. Weights of modules the new save drops are removed.
-  Module names `config.json` and `README.md` are refused. Both `save_folder` and `load_folder` expand a
-  leading `~`
+- Breaking: the function `pretrained.save_pretrained(path, spec, states)` is replaced by the method
+  `spec.save_folder(path, modules)`, leaving the `*_pretrained` names to the methods packages write for their
+  users. It takes modules (`{"module": model.module}`) instead of state dicts and writes each with
+  `safetensors.torch.save_model`, so tied weights are written once instead of refused
+- Breaking: a save writes in place. `config.json` is removed first and written last, so a save that fails partway
+  leaves a folder that does not load; 0.2 kept the earlier files. Every `<name>/model.safetensors` not being written
+  is removed. The `README.md` model card is written only if the folder has none. Module names `config.json` and
+  `README.md` are refused
 
 ## [0.2.0] - 2026-11-26
 

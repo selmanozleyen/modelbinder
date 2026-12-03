@@ -285,7 +285,7 @@ def test_an_unknown_namespace_is_imported_from_its_entry_point(plugins):
     )
     config = ComponentConfig.from_spec({"type": "plugin_pkg.thing", "version": 1, "n": 2})
     assert type(config).__module__ == "plugin_pkg" and config.to_spec()["n"] == 2
-    with pytest.raises(ValidationError, match="no installed package registers it under the 'plugin_pkg'"):
+    with pytest.raises(ValidationError, match=r"'plugin_pkg' registers \['plugin_pkg.thing'\]. Check the spelling"):
         ComponentConfig.from_spec({"type": "plugin_pkg.missing", "version": 1})
 
 
@@ -296,7 +296,7 @@ def test_a_namespace_without_an_entry_point_is_never_imported(plugins, tmp_path)
     assert not (tmp_path / "sneaky_pkg.py.imported").exists()
 
 
-def test_an_entry_point_that_fails_to_import_is_a_validation_error(plugins):
+def test_an_entry_point_that_fails_to_import_raises_its_import_error(plugins):
     plugins("broken_pkg", "import a_module_that_does_not_exist\n")
-    with pytest.raises(ValidationError, match="'broken_pkg' entry point names 'broken_pkg', which failed to import"):
+    with pytest.raises(ModuleNotFoundError, match="a_module_that_does_not_exist"):
         ComponentConfig.from_spec({"type": "broken_pkg.thing", "version": 1})

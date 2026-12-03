@@ -8,9 +8,10 @@ part of the id before the first dot::
     [project.entry-points."modelbinder.components"]
     sckitflow = "sckitflow"
 
-A spec is ``{"type": type_id, "version": n, **fields}``, plain JSON. Packages built on modelbinder subclass it, so a family stays
-open: a spec's ``type`` picks the registered class, wherever a field names the family base. A newer install reads an
-older spec through :meth:`ComponentConfig.migrate_spec`, and an older install refuses a newer one.
+A spec is ``{"type": type_id, "version": n, **fields}``, plain JSON. Packages built on modelbinder subclass
+:class:`ComponentConfig`, so a family stays open: a spec's ``type`` picks the registered class, wherever a field names
+the family base. A newer install reads an older spec through :meth:`ComponentConfig.migrate_spec`, and an older
+install refuses a newer one.
 """
 
 from __future__ import annotations
@@ -24,6 +25,10 @@ from typing import Any, ClassVar, Self
 from huggingface_hub import snapshot_download
 from pydantic import BaseModel, ConfigDict, ValidationInfo, model_serializer, model_validator
 from pydantic_core import PydanticSerializationError
+from safetensors.torch import save_model
+from torch import nn
+
+from modelbinder.pretrained import CONFIG_NAME, WEIGHTS_NAME
 
 __all__ = ["ComponentConfig", "PortabilityError", "component"]
 
@@ -126,6 +131,49 @@ class ComponentConfig(BaseModel):
             raise ValueError("A spec is a mapping with a 'type'.")
         return cls.model_validate(spec)
 
+    def save_folder(
+        self, path: str | Path, modules: Mapping[str, nn.Module] | None = None, *, overwrite: bool = False
+    ) -> None:
+        """Write this config and the weights of each named module (e.g. ``{"module": model}``) to the folder ``path``.
+
+        Files are written in place. ``config.json`` is removed first and written last, so a save that fails partway
+        leaves a folder that does not load. Any ``<name>/model.safetensors`` not in ``modules`` is removed. A
+        ``README.md`` model card is written if the folder has none. Other files are left alone.
+
+        :raises FileExistsError: If ``path`` already holds a ``config.json`` and ``overwrite`` is `False`.
+        :raises ValueError: If a name is not a plain folder name or is ``config.json`` / ``README.md``.
+        :raises TypeError: If a value is not an ``nn.Module``.
+        :raises PortabilityError: If the config holds a live object.
+        """
+        out = Path(path)
+        document = self.to_spec()
+        modules = {} if modules is None else dict(modules)
+        for name, module in modules.items():
+            if name in ("", ".", "..") or Path(name).name != name:
+                raise ValueError(f"Module name {name!r} is not a plain folder name.")
+            if name in (CONFIG_NAME, "README.md"):
+                raise ValueError(f"Module name {name!r} is taken by the export's own files.")
+            if not isinstance(module, nn.Module):
+                raise TypeError(f"{name!r} is a {type(module).__name__}, not an nn.Module.")
+        config = out / CONFIG_NAME
+        if config.exists() and not overwrite:
+            raise FileExistsError(f"{config} already exists. Use overwrite=True.")
+        out.mkdir(parents=True, exist_ok=True)
+        config.unlink(missing_ok=True)
+        for file in out.glob(f"*/{WEIGHTS_NAME}"):
+            if file.parent.name not in modules:
+                file.unlink()
+                if not any(file.parent.iterdir()):
+                    file.parent.rmdir()
+        for name, module in modules.items():
+            (out / name).mkdir(exist_ok=True)
+            save_model(module, str(out / name / WEIGHTS_NAME))
+        if not (card := out / "README.md").exists():
+            tags = "".join(f"- {json.dumps(tag)}\n" for tag in ["modelbinder", *sorted(_types(document))])
+            load = "Load with `modelbinder.registry.ComponentConfig.load_folder(repo_id)`."
+            card.write_text(f"---\nlibrary_name: modelbinder\ntags:\n{tags}---\n\n{load}\n")
+        config.write_text(json.dumps(document, indent=2))
+
     @classmethod
     def load_folder(cls, path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Self, Path]:
         """Read a config of this family and return it with the local folder containing it.
@@ -137,13 +185,14 @@ class ComponentConfig(BaseModel):
         :raises FileNotFoundError: If a local folder does not exist.
         :raises pydantic_core.ValidationError: If the saved config is outside this family, names an unknown type, or
             fails to validate.
+        :raises ImportError: If the entry point of a type's namespace fails to import.
         """
-        folder = Path(path_or_repo_id).expanduser()
+        folder = Path(path_or_repo_id)
         if not folder.is_dir():
             if isinstance(path_or_repo_id, Path) or folder.exists() or str(path_or_repo_id).startswith((".", "/", "~")):
                 raise FileNotFoundError(f"No saved folder at {folder}.")
             folder = Path(snapshot_download(str(path_or_repo_id), revision=revision))
-        return cls.from_spec(json.loads((folder / "config.json").read_text())), folder
+        return cls.from_spec(json.loads((folder / CONFIG_NAME).read_text())), folder
 
 
 def _discover(type_id: str) -> type[ComponentConfig]:
@@ -153,12 +202,14 @@ def _discover(type_id: str) -> type[ComponentConfig]:
     """
     namespace = type_id.partition(".")[0]
     for ep in entry_points(group=ENTRY_POINT_GROUP, name=namespace):
-        try:
-            ep.load()
-        except ImportError as e:
-            raise ValueError(f"The {namespace!r} entry point names {ep.value!r}, which failed to import: {e}") from e
+        ep.load()
     if (target := _REGISTRY.get(type_id)) is not None:
         return target
+    if known := sorted(t for t in _REGISTRY if t.partition(".")[0] == namespace):
+        raise ValueError(
+            f"Unknown type {type_id!r}; {namespace!r} registers {known}. Check the spelling, or upgrade the package "
+            f"that provides it."
+        )
     raise ValueError(
         f"Unknown type {type_id!r}: no installed package registers it under the {namespace!r} namespace "
         f"(entry-point group {ENTRY_POINT_GROUP!r}). Install or import the package that provides it."
@@ -169,8 +220,7 @@ def component[C: ComponentConfig](type_id: str, *, version: int = 1) -> Callable
     """Register a `ComponentConfig` subclass under ``type_id``, the stable name its specs carry.
 
     Name it ``"<package>.<name>"``, so the ``<package>`` entry point can find it. Specs are written at ``version``,
-    and an install that
-    registers an older one refuses them. Bump it when the fields change, and override
+    and an install that registers an older one refuses them. Bump it when the fields change, and override
     :meth:`ComponentConfig.migrate_spec` if older specs need conversion.
     """
     if not isinstance(type_id, str) or not type_id:
@@ -191,3 +241,13 @@ def component[C: ComponentConfig](type_id: str, *, version: int = 1) -> Callable
         return cls
 
     return register
+
+
+def _types(value: Any) -> set[str]:
+    """Every component type a spec names, nested ones included."""
+    if isinstance(value, Mapping):
+        own = {value["type"]} if isinstance(value.get("type"), str) else set()
+        return own.union(*(_types(v) for v in value.values()))
+    if isinstance(value, list):
+        return set().union(*(_types(v) for v in value))
+    return set()
