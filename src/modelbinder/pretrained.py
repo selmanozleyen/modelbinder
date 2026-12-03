@@ -2,7 +2,8 @@
 
 A folder holds ``config.json`` (the spec), one ``<name>/model.safetensors`` per module and a ``README.md``
 model card. Weights go through ``safetensors.torch.save_model`` and ``load_model``, so tied weights are written once
-and stay tied in a module built tied. A folder reads back under the package versions that wrote it.
+and stay tied in a module built tied. Each spec carries its component's version; a newer install reads an older spec
+through :meth:`~modelbinder.registry.ComponentConfig.migrate_spec`, and an older install refuses a newer one.
 
 Share one with ``huggingface_hub.HfApi``: ``create_repo(repo_id, exist_ok=True)``, then
 ``upload_folder(repo_id=repo_id, folder_path=path)``. Pass the repo ID to
@@ -14,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -42,22 +43,33 @@ def save_pretrained(
     The export is staged before the destination is updated. If publishing raises, the earlier files
     are restored. An interrupted save can leave the staging directory next to the destination.
 
-    :raises FileExistsError: If ``path`` already holds a spec and ``overwrite`` is `False`, or a save is in progress.
-    :raises ValueError: If a name is not a plain folder name, or safetensors cannot write a module's weights.
+    :raises FileExistsError: If ``path`` already holds a spec and ``overwrite`` is `False`, or the staging directory
+        exists because another save is running or one was interrupted.
+    :raises ValueError: If a name is not a plain folder name or is ``config.json`` / ``README.md``, or safetensors
+        cannot write a module's weights.
+    :raises NotImplementedError: If a module holds meta tensors, which have no data to write.
     :raises TypeError: If a value is not an ``nn.Module``.
     :raises modelbinder.registry.PortabilityError: If the spec holds a live object.
     """
     out = Path(path).resolve()
     document = spec.to_spec()
-    modules = dict(modules or {})
+    modules = {} if modules is None else dict(modules)
     for name, module in modules.items():
         if name in ("", ".", "..") or Path(name).name != name:
             raise ValueError(f"State name {name!r} is not a plain folder name.")
+        if name in (CONFIG_NAME, "README.md"):
+            raise ValueError(f"State name {name!r} is taken by the export's own files.")
         if not isinstance(module, nn.Module):
             raise TypeError(f"{name!r} is a {type(module).__name__}, not an nn.Module.")
     out.parent.mkdir(parents=True, exist_ok=True)
     staging = out.with_name(f".{out.name}.modelbinder-save")
-    staging.mkdir()  # One writer per destination, including the overwrite check.
+    try:
+        staging.mkdir()  # One writer per destination, including the overwrite check.
+    except FileExistsError:
+        raise FileExistsError(
+            f"{staging} exists: another save to {out} is running, or one was interrupted. "
+            "If no save is running, check it for files to keep, then delete it."
+        ) from None
     backup = staging / "previous"
     try:
         if (out / CONFIG_NAME).exists() and not overwrite:
@@ -82,7 +94,7 @@ def _publish(out: Path, new: Path, backup: Path, files: list[Path]) -> None:
     previous = []
     published = []
     created_dirs = []
-    cleanup_backup = True
+    keep_backup = False
     try:
         for folder in dict.fromkeys((out, *(out / file.parent for file in files))):
             if folder.is_symlink():
@@ -109,27 +121,40 @@ def _publish(out: Path, new: Path, backup: Path, files: list[Path]) -> None:
             os.replace(new / file, out / file)
             published.append(file)
     except BaseException as error:
-        cleanup_backup = False
-        try:
-            for file in reversed(published):
-                (out / file).unlink()
-            for file in reversed(previous):
-                os.replace(backup / file, out / file)
-            for directory in reversed(created_dirs):
-                directory.rmdir()
-        except OSError as rollback_error:
-            error.add_note(f"Could not restore the previous export. Check {backup} for its saved files.")
-            raise error from rollback_error
-        cleanup_backup = True
+        failures = _roll_back(
+            [lambda f=file: (out / f).unlink() for file in reversed(published)]
+            + [lambda f=file: os.replace(backup / f, out / f) for file in reversed(previous)]
+            + [d.rmdir for d in reversed(created_dirs)]
+        )
+        if failures:
+            keep_backup = True
+            error.add_note(
+                f"Could not restore the previous export ({'; '.join(map(str, failures))}). "
+                f"Check {backup} for its saved files."
+            )
         raise
     finally:
-        if cleanup_backup:
+        if not keep_backup:
             shutil.rmtree(backup, ignore_errors=True)
+    for file in previous:  # a module the new export drops leaves its folder empty
+        if file.parent != Path(".") and file not in files and not any((out / file.parent).iterdir()):
+            (out / file.parent).rmdir()
+
+
+def _roll_back(steps: list[Callable[[], object]]) -> list[OSError]:
+    """Run every step, so one failed restore does not stop the others; return the failures."""
+    failures = []
+    for step in steps:
+        try:
+            step()
+        except OSError as e:
+            failures.append(e)
+    return failures
 
 
 def _read_spec(path_or_repo_id: str | Path, *, revision: str | None) -> tuple[Mapping[str, object], Path]:
     """Read the spec document from a local folder or a Hub snapshot."""
-    src = Path(path_or_repo_id)
+    src = Path(path_or_repo_id).expanduser()
     if not src.is_dir():
         if isinstance(path_or_repo_id, Path) or src.exists() or str(path_or_repo_id).startswith((".", "/", "~")):
             raise FileNotFoundError(f"No saved folder at {src}.")

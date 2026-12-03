@@ -7,7 +7,7 @@
 [badge-docs]: https://app.readthedocs.org/projects/modelbinder/badge/
 
 Portable component configs with `ComponentConfig` and `@component`, plus pretrained weights in the Hugging Face Hub layout.
-Use `save_pretrained` to write an export and `ModelConfig.load_pretrained` to read it with your package’s config type.
+Use `save_pretrained` to write an export and `ComponentConfig.load_pretrained` to read it; call `load_pretrained` on your own config family to require that type.
 
 ## Getting started
 

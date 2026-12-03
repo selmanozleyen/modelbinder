@@ -61,7 +61,9 @@ class ComponentConfig(BaseModel):
             raise ValueError(f"A spec's type is a string, got {type_id!r}.")
         if type(version) is not int or version < 1:
             raise ValueError(f"A spec's version is a positive integer, got {version!r}.")
-        target = _REGISTRY.get(type_id) or _discover(type_id)
+        target = _REGISTRY.get(type_id)
+        if target is None:
+            target = _discover(type_id)
         if not issubclass(target, cls):
             raise ValueError(f"type {type_id!r} ({target.__name__}) is not a {cls.__name__}.")
         if version > target.__version__:
@@ -128,7 +130,9 @@ class ComponentConfig(BaseModel):
         ``revision`` selects the snapshot. Build any modules from the config, then restore their
         weights with :func:`modelbinder.pretrained.load_module`.
 
-        :raises pydantic.ValidationError: If the saved config is outside this family.
+        :raises FileNotFoundError: If a local folder does not exist.
+        :raises pydantic_core.ValidationError: If the saved config is outside this family, names an unknown type, or
+            fails to validate.
         """
         from modelbinder.pretrained import _read_spec
 
@@ -143,7 +147,10 @@ def _discover(type_id: str) -> type[ComponentConfig]:
     """
     namespace = type_id.partition(".")[0]
     for ep in entry_points(group=ENTRY_POINT_GROUP, name=namespace):
-        ep.load()
+        try:
+            ep.load()
+        except ImportError as e:
+            raise ValueError(f"The {namespace!r} entry point names {ep.value!r}, which failed to import: {e}") from e
     if (target := _REGISTRY.get(type_id)) is not None:
         return target
     raise ValueError(

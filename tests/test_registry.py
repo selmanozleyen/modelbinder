@@ -255,24 +255,52 @@ def test_type_ids_are_namespaced_by_the_registering_package():
                 pass
 
 
-def test_an_unknown_namespace_is_imported_from_its_entry_point(tmp_path, monkeypatch):
+@pytest.fixture
+def plugins(tmp_path, monkeypatch):
+    """Modules in ``tmp_path`` on the path, entry points limited to the ones a test adds, and the registry restored."""
+    import sys
     from importlib.metadata import EntryPoint
 
     from modelbinder import registry
 
-    (tmp_path / "plugin_pkg.py").write_text(
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(registry, "_REGISTRY", dict(registry._REGISTRY))
+    available: list[EntryPoint] = []
+    monkeypatch.setattr(registry, "entry_points", lambda group, name: [ep for ep in available if ep.name == name])
+
+    def add(module: str, source: str, *, entry_point: bool = True) -> None:
+        (tmp_path / f"{module}.py").write_text(source)
+        monkeypatch.delitem(sys.modules, module, raising=False)
+        if entry_point:
+            available.append(EntryPoint(name=module, value=module, group=registry.ENTRY_POINT_GROUP))
+
+    yield add
+    for ep in available:
+        sys.modules.pop(ep.value, None)
+
+
+def test_an_unknown_namespace_is_imported_from_its_entry_point(plugins):
+    plugins(
+        "plugin_pkg",
         "from modelbinder.registry import ComponentConfig, component\n"
         "@component('plugin_pkg.thing')\n"
         "class Thing(ComponentConfig):\n"
-        "    n: int = 1\n"
+        "    n: int = 1\n",
     )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    available = [EntryPoint(name="plugin_pkg", value="plugin_pkg", group=registry.ENTRY_POINT_GROUP)]
-    monkeypatch.setattr(registry, "entry_points", lambda group, name: [ep for ep in available if ep.name == name])
-
     config = ComponentConfig.from_spec({"type": "plugin_pkg.thing", "version": 1, "n": 2})
     assert type(config).__module__ == "plugin_pkg" and config.to_spec()["n"] == 2
     with pytest.raises(ValidationError, match="no installed package registers it under the 'plugin_pkg'"):
         ComponentConfig.from_spec({"type": "plugin_pkg.missing", "version": 1})
-    with pytest.raises(ValidationError, match="under the 'os' namespace"):  # never imports a path from the spec
-        ComponentConfig.from_spec({"type": "os.system", "version": 1})
+
+
+def test_a_namespace_without_an_entry_point_is_never_imported(plugins, tmp_path):
+    plugins("sneaky_pkg", "open(__file__ + '.imported', 'w').close()\n", entry_point=False)
+    with pytest.raises(ValidationError, match="under the 'sneaky_pkg' namespace"):
+        ComponentConfig.from_spec({"type": "sneaky_pkg.thing", "version": 1})
+    assert not (tmp_path / "sneaky_pkg.py.imported").exists()
+
+
+def test_an_entry_point_that_fails_to_import_is_a_validation_error(plugins):
+    plugins("broken_pkg", "import a_module_that_does_not_exist\n")
+    with pytest.raises(ValidationError, match="'broken_pkg' entry point names 'broken_pkg', which failed to import"):
+        ComponentConfig.from_spec({"type": "broken_pkg.thing", "version": 1})

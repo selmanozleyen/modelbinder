@@ -16,23 +16,29 @@ and this project adheres to [Semantic Versioning][].
   namespace names, e.g. `[project.entry-points."modelbinder.components"] sckitflow = "sckitflow"`. Only modules
   installed packages register there are imported, never a path read from a spec; with none, the error names the
   namespace to install
-- Specs require an explicit `"version"`. Override `ComponentConfig.migrate_spec(fields, from_version=...)`
-  to convert older fields before validation. Nested configs migrate independently. Newer specs raise.
-  `version` is reserved like `type`
-- The package ships `py.typed`
-- Tutorial notebook: a linear regression saved and loaded, and renaming a field with and without reading older specs
+- `ComponentConfig.migrate_spec(fields, from_version=...)`: override it to convert an older spec's fields before
+  validation. Nested configs migrate independently
+- `ComponentConfig.load_pretrained(path_or_repo_id, revision=None)` returns `(config, folder)`. Called on a config
+  family, it requires that family and is typed as it
 - `load_module(module, folder, name="module", strict=True)` loads one saved module's weights into a built module
   through `safetensors.torch.load_model`
+- The package ships `py.typed`
+- Tutorial notebook: a linear regression saved and loaded, and renaming a field with and without reading older specs
 
 ### Changed
 
-- The base class is now `ComponentConfig`. Call `ComponentConfig.load_pretrained(path)` to load any registered config,
-  or call it on a config family to require that family and get a typed result.
+- Breaking: the base class `Component` is renamed `ComponentConfig`, with no alias
+- Breaking: specs require a `"version"`, written from `@component(type_id, version=n)`; a spec without one, or from a
+  newer version, raises. `version` is reserved like `type`. modelbinder 0.2 rejects the `version` key, so it
+  cannot read exports written by 0.3
+- Breaking: the module-level `pretrained.load_pretrained` is removed; use `ComponentConfig.load_pretrained`, which
+  returns `(config, folder)` instead of `(spec, states)`. Build the modules from the config and fill them with
+  `load_module`
 - Breaking: `save_pretrained(path, spec, modules)` takes modules (`{"module": model.module}`) instead of state dicts
   and writes each with `safetensors.torch.save_model` (with `format: pt`), so tied weights are written once instead
-  of refused. The `load_pretrained` class method returns `(spec, folder)` instead of `(spec, states)`. Build the
-  modules from the spec and fill them with `load_module`. A save stages all files and rolls back if publishing
-  them raises
+  of refused. A save stages its files in `.<name>.modelbinder-save` next to the export and rolls back if publishing
+  raises; if a rollback fails, the earlier files stay there. While that directory exists, saves to the same path
+  raise `FileExistsError`. Module names `config.json` and `README.md` are refused
 - Breaking: a type id is `"<package>.<name>"`, namespaced by the top-level package of the module that registers it
   (`@component("sckitflow.model")` in `sckitflow`); `@component` raises otherwise. Classes defined in `__main__`
   may use any namespace. Rename un-namespaced ids such as `"model"`; folders saved under the old ids no longer load

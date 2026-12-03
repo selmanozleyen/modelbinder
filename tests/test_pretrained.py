@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import torch
 from pydantic import ValidationError
+from safetensors import safe_open
 from torch import nn
 
 from modelbinder import pretrained
@@ -69,9 +70,9 @@ def test_loads_a_hub_snapshot_at_the_requested_revision(tmp_path, monkeypatch):
 def test_tied_weights_are_written_once_and_stay_tied(tmp_path):
     model = _Tied()
     save_pretrained(tmp_path, _Model(), {"module": model})
-    fresh = load_module(_Tied(), tmp_path)
-    assert fresh.head.weight is fresh.emb.weight
-    assert _equal(fresh, model)
+    with safe_open(tmp_path / "module" / "model.safetensors", "pt") as f:
+        assert len(list(f.keys())) == 1
+    assert _equal(load_module(_Tied(), tmp_path), model)
 
 
 def test_loading_into_other_keys_fails_unless_not_strict(tmp_path):
@@ -102,6 +103,7 @@ def test_overwrite_drops_modules_of_the_earlier_save(tmp_path):
     save_pretrained(tmp_path, _Model(), {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)})
     save_pretrained(tmp_path, _Model(), {"module": nn.Linear(1, 1)}, overwrite=True)
     assert sorted(p.parent.name for p in tmp_path.glob("*/model.safetensors")) == ["module"]
+    assert not (tmp_path / "old").exists()
 
 
 def test_overwrite_keeps_the_earlier_export_when_a_module_path_is_blocked(tmp_path):
@@ -143,6 +145,7 @@ def test_overwrite_keeps_the_backup_if_rollback_fails(tmp_path, monkeypatch):
     path = tmp_path / "export"
     save_pretrained(path, _Model(depth=2), {"module": nn.Linear(1, 1)})
     config = (path / "config.json").read_bytes()
+    others = {name: (path / name).read_bytes() for name in ("README.md", "module/model.safetensors")}
     replace = pretrained.os.replace
 
     def fail_config_replace(source, destination):
@@ -157,6 +160,10 @@ def test_overwrite_keeps_the_backup_if_rollback_fails(tmp_path, monkeypatch):
     backup = tmp_path / ".export.modelbinder-save" / "previous"
     assert str(backup) in error.value.__notes__[0]
     assert (backup / "config.json").read_bytes() == config
+    assert {name: (path / name).read_bytes() for name in others} == others  # the other restores still ran
+    monkeypatch.setattr(pretrained.os, "replace", replace)
+    with pytest.raises(FileExistsError, match="one was interrupted"):
+        save_pretrained(path, _Model(depth=3), overwrite=True)
 
 
 def test_concurrent_save_cannot_replace_the_same_export(tmp_path, monkeypatch):
@@ -171,6 +178,12 @@ def test_concurrent_save_cannot_replace_the_same_export(tmp_path, monkeypatch):
     monkeypatch.setattr(pretrained, "save_model", try_second_save)
     save_pretrained(path, _Model(depth=2), {"module": nn.Linear(1, 1)})
     assert _Model.load_pretrained(path)[0] == _Model(depth=2)
+
+
+def test_a_home_relative_folder_is_expanded(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    save_pretrained(tmp_path / "exp", _Model())
+    assert _Model.load_pretrained("~/exp") == (_Model(), tmp_path / "exp")
 
 
 def test_a_missing_local_folder_is_not_sent_to_the_hub(tmp_path):
@@ -198,9 +211,11 @@ class _Meta(nn.Module):
         ({"../escape": nn.Linear(1, 1)}, ValueError),
         ({"a/b": nn.Linear(1, 1)}, ValueError),
         ({"module": {"w": torch.zeros(1)}}, TypeError),
-        ({"ok": nn.Linear(1, 1), "meta": _Meta()}, Exception),
+        ({"config.json": nn.Linear(1, 1)}, ValueError),
+        ({"README.md": nn.Linear(1, 1)}, ValueError),
+        ({"ok": nn.Linear(1, 1), "meta": _Meta()}, NotImplementedError),
     ],
-    ids=["escaping_name", "nested_name", "not_a_module", "unwritable_weights"],
+    ids=["escaping_name", "nested_name", "not_a_module", "config_name", "card_name", "unwritable_weights"],
 )
 def test_a_bad_save_leaves_the_earlier_save_intact(tmp_path, modules, error):
     linear = nn.Linear(1, 1)
