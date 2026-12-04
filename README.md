@@ -6,7 +6,9 @@
 [badge-tests]: https://img.shields.io/github/actions/workflow/status/theislab/modelbinder/test.yaml?branch=main
 [badge-docs]: https://app.readthedocs.org/projects/modelbinder/badge/
 
-Portable component specs (`@component`, on pydantic) and `save_pretrained` / `load_pretrained` in the Hugging Face Hub layout.
+Portable component configs with `ComponentConfig` and `@component`, plus pretrained weights in the Hugging Face Hub layout.
+A model's top-level config subclasses `PretrainedConfig`: `config.save_folder(path, modules)` writes it with its modules' weights, and `PretrainedConfig.load_folder` reads the config back; call `load_folder` on your own config family to require that type.
+A package wraps these into `save_pretrained` and `from_pretrained` methods for its users; the [tutorial][] shows how.
 
 ## Getting started
 
@@ -63,6 +65,7 @@ If you found a bug, please use the [issue tracker][].
 [tests]: https://github.com/theislab/modelbinder/actions/workflows/test.yaml
 [documentation]: https://modelbinder.readthedocs.io
 [changelog]: https://modelbinder.readthedocs.io/page/changelog.html
+[tutorial]: https://modelbinder.readthedocs.io/page/notebooks/tutorial.html
 [api documentation]: https://modelbinder.readthedocs.io/page/api.html
 [pypi]: https://pypi.org/project/modelbinder
 [venv]: https://docs.python.org/3/tutorial/venv.html

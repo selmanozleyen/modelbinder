@@ -119,7 +119,7 @@ lint.ignore = [
   "E741", # allow I, O, l as variable names -> I is the identity matrix
 ]
 lint.per-file-ignores."*/__init__.py" = [ "F401" ]
-lint.per-file-ignores."docs/*" = [ "I" ]
+lint.per-file-ignores."docs/*" = [ "D", "I" ]
 lint.per-file-ignores."tests/*" = [ "D" ]
 lint.pydocstyle.convention = "numpy"
 
@@ -133,6 +133,7 @@ ini_options.addopts = [
   "--strict-markers",
   "--strict-config",
 ]
+ini_options.filterwarnings = [ "error" ]
 
 [tool.coverage]
 run.omit = [
@@ -140,16 +141,3 @@ run.omit = [
 ]
 run.patch = [ "subprocess" ]
 run.source = [ "modelbinder" ]
-
-[tool.cruft]
-skip = [
-  ".git",
-  "tests",
-  "src/**/__init__.py",
-  "src/**/basic.py",
-  "docs/api.md",
-  "docs/changelog.md",
-  "docs/references.bib",
-  "docs/references.md",
-  "docs/notebooks/example.ipynb",
-]

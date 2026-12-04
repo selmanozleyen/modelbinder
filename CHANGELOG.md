@@ -10,6 +10,61 @@ and this project adheres to [Semantic Versioning][].
 
 ## [Unreleased]
 
+### Added
+
+- A spec whose type is not registered yet loads the module that the ``modelbinder.components`` entry point of its
+  namespace names, e.g. `[project.entry-points."modelbinder.components"] sckitflow = "sckitflow"`. Only modules
+  installed packages register there are imported, never a path read from a spec. An entry point that fails to
+  import raises its `ImportError`. An unknown type lists the types its namespace registers, if any
+- `ComponentConfig.migrate_spec(fields, from_version=...)` converts an older spec's fields before validation. The
+  default reads no older version, so bumping `version` means overriding it. Nested configs migrate independently
+- `pretrained.PretrainedConfig`, the base for a config saved with its modules' weights. Its family base reads any
+  saved folder; the configs nested in it stay plain `ComponentConfig`
+- `PretrainedConfig.load_folder(path_or_repo_id, *, revision=None)` returns `(config, folder)`. Called on a config
+  family, it requires that family and is typed as it. From the Hub it downloads only `config.json` and the weights.
+  A string that is neither a local folder nor a Hub repo raises `FileNotFoundError` naming both, and a `revision`
+  given for a local folder raises `ValueError`
+- `PretrainedConfig.generate_model_card()` returns the `README.md` text that `save_folder` writes, or `None` for no
+  card; override it to give a family's models a card with its library name and loading instructions
+- `load_modules(folder, modules, *, strict=True)` loads the weights into each module of a `{name: module}` mapping,
+  the one `save_folder` takes, through `safetensors.torch.load_model`. It checks the names before loading any
+  weights: a name with no saved weights raises `FileNotFoundError`, and with `strict`, saved weights not in the
+  mapping raise `ValueError`. `strict=False` loads a subset. It returns the `(missing, unexpected)` keys, prefixed
+  with each module's name, as `load_state_dict` does
+- The package ships `py.typed`
+- Tutorial notebook: a linear regression saved and loaded, wrapped into `save_pretrained` / `from_pretrained`
+  methods for a package's users, and renaming a field with and without reading older specs
+
+### Changed
+
+- Breaking: the base class `Component` is renamed `ComponentConfig`, with no alias
+- Breaking: specs require a `"version"`, written from `@component(type_id, version=n)`; a spec without one, or from a
+  newer version, raises. `version` is reserved like `type`. modelbinder 0.2 rejects the `version` key, so it
+  cannot read exports written by 0.3
+- Breaking: the module-level `pretrained.load_pretrained` is removed; use `PretrainedConfig.load_folder`, which
+  returns `(config, folder)` instead of `(spec, states)`. Build the modules from the config and fill them with
+  `load_modules`
+- Breaking: the function `pretrained.save_pretrained(path, spec, states)` is replaced by the method
+  `config.save_folder(path, modules)` of a `PretrainedConfig`, leaving the `*_pretrained` names to the methods
+  packages write for their users. It takes modules (`{"module": model.module}`) instead of state dicts and writes
+  each with `safetensors.torch.save_model`, so tied weights are written once instead of refused
+- A save writes its files to a temporary folder inside the export and moves them into place at the end, so a save
+  that fails while writing keeps the earlier one. The next save removes the temporary folder a killed save leaves
+- Breaking: modelbinder no longer writes a `README.md` model card of its own; the one `generate_model_card` returns
+  is written only if the folder has none
+- Breaking: module names are lowercase letters, digits, `_` and `-`, so each name is one folder on every
+  filesystem, the case-insensitive ones of macOS and Windows included. Exports saved with other names still load
+- `to_spec` raises `PortabilityError` when its spec does not validate back, e.g. a field written under an alias it
+  is not read by; it raised pydantic's `ValidationError`
+- `model_copy(update=..., deep=True)` copies deeply; with an `update`, it ignored `deep`
+- `Cls(**spec)` raises `TypeError` when the spec's type is not `Cls`'s own; it returned an empty instance with a
+  warning. Build from a spec with `from_spec`
+- `from_spec` raises pydantic's `ValidationError` for a mapping without a `type`, a `ValueError` as before
+- Registering a class again under its type id, e.g. a notebook cell run twice, replaces the earlier registration
+  when both have the same module and name. A type id and version set in the class body are refused; give them to
+  `@component`
+- `modelbinder.registry` no longer imports torch, safetensors or huggingface_hub
+
 ## [0.2.0] - 2026-11-26
 
 ### Removed

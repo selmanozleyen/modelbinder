@@ -80,9 +80,7 @@ jobs:
         run: uvx hatch run ${{ matrix.env.name }}:uv pip list
       - name: run tests using hatch
         env:
-          MPLBACKEND: agg
           PLATFORM: ${{ matrix.os }}
-          DISPLAY: :42
         run: uvx hatch run ${{ matrix.env.name }}:run-cov -v --color=yes -n auto
       - name: generate coverage report
         run: |
