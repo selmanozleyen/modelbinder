@@ -11,8 +11,8 @@ from pydantic import ValidationError
 from safetensors import safe_open
 from torch import nn
 
-from modelbinder import registry
-from modelbinder.pretrained import load_module
+from modelbinder import pretrained
+from modelbinder.pretrained import PretrainedConfig, load_module
 from modelbinder.registry import ComponentConfig, component
 
 
@@ -22,7 +22,7 @@ class _Head(ComponentConfig):
 
 
 @component("tests.pretrained.model")
-class _Model(ComponentConfig):
+class _Model(PretrainedConfig):
     head: _Head = _Head()
     depth: int = 1
 
@@ -43,17 +43,19 @@ def test_round_trips_spec_and_modules(tmp_path):
     spec, linear = _Model(depth=3), nn.Linear(3, 2)
     spec.save_folder(tmp_path, {"module": linear})
 
-    loaded, folder = ComponentConfig.load_folder(tmp_path)
+    loaded, folder = PretrainedConfig.load_folder(tmp_path)
     assert loaded == spec and folder == tmp_path
-    torch.testing.assert_close(load_module(nn.Linear(3, 2), folder).state_dict(), linear.state_dict(), rtol=0, atol=0)
+    torch.testing.assert_close(
+        load_module(nn.Linear(3, 2), folder, "module").state_dict(), linear.state_dict(), rtol=0, atol=0
+    )
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json", "module"]  # no model card by default
 
 
 def test_loads_as_the_expected_family(tmp_path):
     _Model().save_folder(tmp_path)
     assert _Model.load_folder(tmp_path)[0] == _Model()
-    with pytest.raises(ValidationError, match="is not a _Head"):
-        _Head.load_folder(tmp_path)
+    with pytest.raises(ValidationError, match="is not a _Carded"):
+        _Carded.load_folder(tmp_path)
 
 
 def test_loads_a_hub_snapshot_at_the_requested_revision(tmp_path, monkeypatch):
@@ -63,7 +65,7 @@ def test_loads_a_hub_snapshot_at_the_requested_revision(tmp_path, monkeypatch):
         assert (repo_id, revision) == ("org/model", "test-revision")
         return str(tmp_path)
 
-    monkeypatch.setattr(registry, "snapshot_download", snapshot_download)
+    monkeypatch.setattr(pretrained, "snapshot_download", snapshot_download)
     assert _Model.load_folder("org/model", revision="test-revision") == (_Model(), tmp_path)
 
 
@@ -72,23 +74,25 @@ def test_tied_weights_are_written_once_and_stay_tied(tmp_path):
     _Model().save_folder(tmp_path, {"module": model})
     with safe_open(tmp_path / "module" / "model.safetensors", "pt") as f:
         assert len(list(f.keys())) == 1
-    torch.testing.assert_close(load_module(_Tied(), tmp_path).state_dict(), model.state_dict(), rtol=0, atol=0)
+    torch.testing.assert_close(
+        load_module(_Tied(), tmp_path, "module").state_dict(), model.state_dict(), rtol=0, atol=0
+    )
 
 
 def test_loading_into_other_keys_fails_unless_not_strict(tmp_path):
     linear = nn.Linear(3, 2)
     _Model().save_folder(tmp_path, {"module": linear})
     with pytest.raises(RuntimeError, match="Unexpected key"):
-        load_module(nn.Linear(3, 2, bias=False), tmp_path)
+        load_module(nn.Linear(3, 2, bias=False), tmp_path, "module")
     no_bias = nn.Linear(3, 2, bias=False)
-    load_module(no_bias, tmp_path, strict=False)
+    load_module(no_bias, tmp_path, "module", strict=False)
     assert torch.equal(no_bias.weight, linear.weight)
     with pytest.raises(FileNotFoundError, match="No weights named 'ema'"):
         load_module(nn.Linear(3, 2), tmp_path, "ema")
 
 
 @component("tests.pretrained.carded")
-class _Carded(ComponentConfig):
+class _Carded(PretrainedConfig):
     def generate_model_card(self) -> str:
         return "---\nlibrary_name: mypkg\n---\n\nLoad with `mypkg.load(repo_id)`.\n"
 
@@ -121,9 +125,9 @@ def test_only_an_overwrite_drops_weights_it_is_not_writing(tmp_path):
 )
 def test_a_missing_local_folder_is_not_sent_to_the_hub(tmp_path, monkeypatch, missing):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(registry, "snapshot_download", None)  # a call would fail here, not reach the network
+    monkeypatch.setattr(pretrained, "snapshot_download", None)  # a call would fail here, not reach the network
     with pytest.raises(FileNotFoundError, match="No saved folder"):
-        ComponentConfig.load_folder(missing(tmp_path))
+        PretrainedConfig.load_folder(missing(tmp_path))
 
 
 def test_keeps_an_existing_model_card_and_files_it_did_not_write(tmp_path):
@@ -189,7 +193,7 @@ def test_a_failed_move_leaves_a_folder_that_does_not_load(tmp_path, monkeypatch)
     with pytest.raises(OSError, match="disk gone"):
         _Model(depth=3).save_folder(tmp_path, modules, overwrite=True)
     with pytest.raises(FileNotFoundError, match="config.json"):  # not the old config with half of the new weights
-        ComponentConfig.load_folder(tmp_path)
+        PretrainedConfig.load_folder(tmp_path)
 
 
 def test_a_save_removes_what_a_killed_save_left(tmp_path):

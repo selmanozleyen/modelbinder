@@ -133,6 +133,7 @@ ini_options.addopts = [
   "--strict-markers",
   "--strict-config",
 ]
+ini_options.filterwarnings = [ "error" ]
 
 [tool.coverage]
 run.omit = [
@@ -140,15 +141,3 @@ run.omit = [
 ]
 run.patch = [ "subprocess" ]
 run.source = [ "modelbinder" ]
-
-[tool.cruft]
-skip = [
-  ".git",
-  "tests",
-  "src/**/__init__.py",
-  "src/**/basic.py",
-  "docs/api.md",
-  "docs/changelog.md",
-  "docs/references.bib",
-  "docs/references.md",
-]

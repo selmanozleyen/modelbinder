@@ -121,6 +121,8 @@ def test_round_trips_through_a_json_spec(config):
         (ComponentConfig, {"type": "tests.versioned", "version": True, "width": 2}, "positive integer"),
         (ComponentConfig, {"type": "tests.versioned", "version": "2", "width": 2}, "positive integer"),
         (ComponentConfig, {"type": "tests.renamed", "version": 2, "size": 2}, "size"),
+        (ComponentConfig, {"type": "tests.versioned", "version": 1, "width": 2}, "no migrate_spec for version 1"),
+        (_Widget, {"width": 5}, "type\n  Field required"),
     ],
     ids=[
         "unknown_type",
@@ -134,6 +136,8 @@ def test_round_trips_through_a_json_spec(config):
         "bool_version",
         "string_version",
         "current_version_old_field",
+        "older_version_without_migration",
+        "registered_class_needs_type",
     ],
 )
 def test_bad_specs_are_rejected(family, spec, match):
@@ -147,7 +151,6 @@ _HOLDER_V2 = {"type": "tests.renamed_holder", "version": 2}
 @pytest.mark.parametrize(
     ("family", "spec", "expected"),
     [
-        (ComponentConfig, {"type": "tests.versioned", "version": 1, "width": 2}, _Versioned(width=2)),
         (_Renamed, {"type": "tests.renamed", "version": 1, "size": 2}, _Renamed(width=2)),
         (ComponentConfig, {"type": "tests.renamed", "version": 1, "size": 2}, _Renamed(width=2)),
         (
@@ -162,7 +165,7 @@ _HOLDER_V2 = {"type": "tests.renamed_holder", "version": 2}
         ),
         (_RenamedHolder, {**_HOLDER_V2, "child": {"width": 2}}, _RenamedHolder(inner=_Renamed(width=2))),
     ],
-    ids=["no_hook_v1_as_is", "renamed_v1", "renamed_v1_via_family", "nested_old", "nested_current", "nested_untagged"],
+    ids=["renamed_v1", "renamed_v1_via_family", "nested_old", "nested_current", "nested_untagged"],
 )
 def test_older_specs_load(family, spec, expected):
     assert family.from_spec(spec) == expected
@@ -185,6 +188,10 @@ def test_construction_is_validated(make):
 @component("tests.counted", version=2)
 class _Counted(ComponentConfig):
     width: int
+
+    @classmethod
+    def migrate_spec(cls, fields: dict[str, Any], *, from_version: int) -> dict[str, Any]:
+        return fields
 
     @model_validator(mode="after")
     def _count(self) -> _Counted:
@@ -259,6 +266,22 @@ def test_bad_registrations_are_refused(type_id, version, fields, error, match):
     namespace = {"__module__": __name__, "__annotations__": dict.fromkeys(fields, Any), **fields}
     with pytest.raises(error, match=match):
         component(type_id, version=version)(type("_Bad", (ComponentConfig,), namespace))
+
+
+def test_the_version_is_given_only_to_component():
+    with pytest.raises(TypeError, match="not in the class body"):
+
+        @component("tests.body_version")
+        class _BodyVersion(ComponentConfig):
+            __version__ = 2
+
+
+def test_registering_a_class_again_replaces_it():  # a notebook cell run twice
+    source = "@component('tests.rerun')\nclass _Rerun(ComponentConfig):\n    n: int = 1\n"
+    runs = [{"__name__": __name__, "component": component, "ComponentConfig": ComponentConfig} for _ in range(2)]
+    for namespace in runs:
+        exec(source, namespace)
+    assert type(ComponentConfig.from_spec({"type": "tests.rerun", "version": 1})) is runs[1]["_Rerun"]
 
 
 @pytest.fixture

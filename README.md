@@ -7,7 +7,7 @@
 [badge-docs]: https://app.readthedocs.org/projects/modelbinder/badge/
 
 Portable component configs with `ComponentConfig` and `@component`, plus pretrained weights in the Hugging Face Hub layout.
-`config.save_folder(path, modules)` writes a config with its modules' weights, and `ComponentConfig.load_folder` reads the config back; call `load_folder` on your own config family to require that type.
+A model's top-level config subclasses `PretrainedConfig`: `config.save_folder(path, modules)` writes it with its modules' weights, and `PretrainedConfig.load_folder` reads the config back; call `load_folder` on your own config family to require that type.
 A package wraps these into `save_pretrained` and `from_pretrained` methods for its users; the [tutorial][] shows how.
 
 ## Getting started
