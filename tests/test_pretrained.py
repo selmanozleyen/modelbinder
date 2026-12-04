@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -148,8 +149,8 @@ class _Meta(nn.Module):
         ({"a/b": nn.Linear(1, 1)}, True, ValueError),
         ({"module": {"w": torch.zeros(1)}}, True, TypeError),
         ({"config.json": nn.Linear(1, 1)}, True, ValueError),
-        ({"Config.JSON": nn.Linear(1, 1)}, True, ValueError),
         ({"README.md": nn.Linear(1, 1)}, True, ValueError),
+        ({"Module": nn.Linear(1, 1)}, True, ValueError),
         ({"module": nn.Linear(1, 1), "meta": _Meta()}, True, NotImplementedError),
     ],
     ids=[
@@ -158,8 +159,8 @@ class _Meta(nn.Module):
         "nested_name",
         "not_a_module",
         "config_name",
-        "config_name_other_case",
         "card_name",
+        "uppercase_name",
         "fails_while_writing",
     ],
 )
@@ -171,3 +172,28 @@ def test_a_failed_save_changes_nothing(tmp_path, modules, overwrite, error):
         _Model(depth=3).save_folder(path, modules, overwrite=overwrite)
     assert _files(path) == before
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_failed_move_leaves_a_folder_that_does_not_load(tmp_path, monkeypatch):
+    modules = {"module": nn.Linear(1, 1), "old": nn.Linear(1, 1)}
+    _Model(depth=2).save_folder(tmp_path, modules)
+    replace, moved = os.replace, []
+
+    def fail_second(src, dst):
+        moved.append(dst)
+        if len(moved) == 2:
+            raise OSError("disk gone")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_second)
+    with pytest.raises(OSError, match="disk gone"):
+        _Model(depth=3).save_folder(tmp_path, modules, overwrite=True)
+    with pytest.raises(FileNotFoundError, match="config.json"):  # not the old config with half of the new weights
+        ComponentConfig.load_folder(tmp_path)
+
+
+def test_a_save_removes_what_a_killed_save_left(tmp_path):
+    (tmp_path / ".save-killed").mkdir()
+    (tmp_path / ".save-killed" / "module").write_bytes(b"weights")
+    _Model().save_folder(tmp_path, {"module": nn.Linear(1, 1)})
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json", "module"]

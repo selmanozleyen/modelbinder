@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 from collections.abc import Callable, Mapping
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -36,6 +38,7 @@ __all__ = ["ComponentConfig", "PortabilityError", "component"]
 
 _REGISTRY: dict[str, type[ComponentConfig]] = {}
 ENTRY_POINT_GROUP = "modelbinder.components"
+_MODULE_NAME = re.compile(r"[a-z0-9_][a-z0-9_-]*")
 
 
 class PortabilityError(Exception):
@@ -105,6 +108,14 @@ class ComponentConfig(BaseModel):
             raise TypeError(f"{type(self).__name__} is not registered; decorate it with @component(type_id).")
         return {"type": self.__type_id__, "version": self.__version__, **handler(self)}
 
+    def __init__(self, /, **data: Any) -> None:
+        if "type" in data and data["type"] != self.__type_id__:  # pydantic would warn and return an empty instance
+            raise TypeError(f"{type(self).__name__}() cannot build a {data['type']!r} spec; use from_spec.")
+        super().__init__(**data)
+
+    # as on pydantic's own __init__, so model_validate does not call it and validate twice
+    __init__.__pydantic_base_init__ = True  # pyright: ignore[reportFunctionMemberAccess]
+
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
         """As pydantic's, but ``update`` is validated; pydantic's skips validation."""
         if update is None:
@@ -146,12 +157,13 @@ class ComponentConfig(BaseModel):
         """Write this config and the weights of each named module (e.g. ``{"module": model}``) to the folder ``path``.
 
         Files are written to a temporary folder inside ``path`` and moved into place at the end, so a save that fails
-        partway keeps the earlier one; only a crash during the moves leaves a folder that does not load. An overwrite
-        removes any ``<name>/model.safetensors`` not in ``modules``. A ``README.md`` from :meth:`generate_model_card`,
-        if any, is written when the folder has none. Other files are left alone.
+        while writing keeps the earlier one. An error or crash during the moves leaves a folder that does not load,
+        and a killed save leaves its ``.save-*`` folder, which the next save removes. An overwrite removes any
+        ``<name>/model.safetensors`` not in ``modules``. A ``README.md`` from :meth:`generate_model_card`, if any, is
+        written when the folder has none. Other files are left alone.
 
         :raises FileExistsError: If ``path`` already holds a ``config.json`` and ``overwrite`` is `False`.
-        :raises ValueError: If a name is not a plain folder name or is ``config.json`` / ``README.md`` in any case.
+        :raises ValueError: If a module name is not lowercase letters, digits, ``_`` or ``-``.
         :raises TypeError: If a value is not an ``nn.Module``.
         :raises PortabilityError: If the config holds a live object.
         """
@@ -159,10 +171,8 @@ class ComponentConfig(BaseModel):
         document = self.to_spec()
         modules = {} if modules is None else dict(modules)
         for name, module in modules.items():
-            if name in ("", ".", "..") or Path(name).name != name:
-                raise ValueError(f"Module name {name!r} is not a plain folder name.")
-            if name.lower() in (CONFIG_NAME, "readme.md"):  # lower: one file on a case-insensitive filesystem
-                raise ValueError(f"Module name {name!r} is taken by the export's own files.")
+            if not _MODULE_NAME.fullmatch(name):  # one folder per name, on case-insensitive filesystems too
+                raise ValueError(f"Module name {name!r} must be lowercase letters, digits, '_' or '-'.")
             if not isinstance(module, nn.Module):
                 raise TypeError(f"{name!r} is a {type(module).__name__}, not an nn.Module.")
         card = out / "README.md"
@@ -172,15 +182,17 @@ class ComponentConfig(BaseModel):
         if overwriting and not overwrite:
             raise FileExistsError(f"{config} already exists. Use overwrite=True.")
         out.mkdir(parents=True, exist_ok=True)
+        for leftover in out.glob(".save-*"):  # from a save that was killed
+            shutil.rmtree(leftover)
         with TemporaryDirectory(dir=out, prefix=".save-") as stage:
             for name, module in modules.items():
-                save_model(module, f"{stage}/{name}")
-            Path(stage, CONFIG_NAME).write_text(json.dumps(document, indent=2))
+                save_model(module, str(Path(stage, name)))
+            Path(stage, CONFIG_NAME).write_text(json.dumps(document, indent=2), encoding="utf-8")
             for name in modules:
                 (out / name).mkdir(exist_ok=True)
             config.unlink(missing_ok=True)  # while the weights move, the folder does not load rather than mix saves
             for name in modules:
-                os.replace(f"{stage}/{name}", out / name / WEIGHTS_NAME)
+                os.replace(Path(stage, name), out / name / WEIGHTS_NAME)
             os.replace(Path(stage, CONFIG_NAME), config)
         if overwriting:
             for file in out.glob(f"*/{WEIGHTS_NAME}"):
@@ -189,7 +201,7 @@ class ComponentConfig(BaseModel):
                     if not any(file.parent.iterdir()):
                         file.parent.rmdir()
         if new_card is not None:
-            card.write_text(new_card)
+            card.write_text(new_card, encoding="utf-8")
 
     @classmethod
     def load_folder(cls, path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Self, Path]:
@@ -200,6 +212,7 @@ class ComponentConfig(BaseModel):
         weights with :func:`modelbinder.pretrained.load_module`.
 
         :raises FileNotFoundError: If a local folder does not exist.
+        :raises ValueError: If ``config.json`` is not a spec, e.g. has no ``type``.
         :raises pydantic_core.ValidationError: If the saved config is outside this family, names an unknown type, or
             fails to validate.
         :raises ImportError: If the entry point of a type's namespace fails to import.
@@ -209,7 +222,7 @@ class ComponentConfig(BaseModel):
             if isinstance(path_or_repo_id, Path) or folder.exists() or str(path_or_repo_id).startswith((".", "/", "~")):
                 raise FileNotFoundError(f"No saved folder at {folder}.")
             folder = Path(snapshot_download(str(path_or_repo_id), revision=revision))
-        return cls.from_spec(json.loads((folder / CONFIG_NAME).read_text())), folder
+        return cls.from_spec(json.loads((folder / CONFIG_NAME).read_text(encoding="utf-8"))), folder
 
 
 def _discover(type_id: str) -> type[ComponentConfig]:

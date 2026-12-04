@@ -42,11 +42,14 @@ and this project adheres to [Semantic Versioning][].
   users. It takes modules (`{"module": model.module}`) instead of state dicts and writes each with
   `safetensors.torch.save_model`, so tied weights are written once instead of refused
 - A save writes its files to a temporary folder inside the export and moves them into place at the end, so a save
-  that fails partway keeps the earlier one. An overwrite removes every `<name>/model.safetensors` not being written
+  that fails while writing keeps the earlier one. The next save removes the temporary folder a killed save leaves
 - Breaking: modelbinder no longer writes a `README.md` model card of its own; the one `generate_model_card` returns
-  is written only if the folder has none. Module names `config.json` and `README.md` are refused, in any case
-- Breaking: `@component` refuses a config whose fields have aliases. A spec is keyed by field names, so such a
-  config could not be saved
+  is written only if the folder has none
+- Breaking: module names are lowercase letters, digits, `_` and `-`, so each name is one folder on every
+  filesystem, the case-insensitive ones of macOS and Windows included. Exports saved with other names still load
+- Breaking: `@component` refuses a config whose fields have aliases, since a spec is keyed by field names
+- `Cls(**spec)` raises `TypeError` when the spec's type is not `Cls`'s own; it returned an empty instance with a
+  warning. Build from a spec with `from_spec`
 
 ## [0.2.0] - 2026-11-26
 

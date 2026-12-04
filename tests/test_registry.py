@@ -226,6 +226,14 @@ def test_an_unregistered_subclass_has_no_spec():
             config.to_spec()
 
 
+def test_only_a_config_of_the_spec_type_is_built_from_its_keys():
+    member = _OneHot(categories=("x",))
+    assert _OneHot(**member.to_spec()) == member
+    for family in (_Enc, ComponentConfig):
+        with pytest.raises(TypeError, match="use from_spec"):
+            family(**member.to_spec())
+
+
 @pytest.mark.parametrize(
     ("type_id", "version", "fields", "error", "match"),
     [
