@@ -24,8 +24,10 @@ and this project adheres to [Semantic Versioning][].
   family, it requires that family and is typed as it
 - `PretrainedConfig.generate_model_card()` returns the `README.md` text that `save_folder` writes, or `None` for no
   card; override it to give a family's models a card with its library name and loading instructions
-- `load_module(module, folder, name, *, strict=True)` loads one saved module's weights into a built module through
-  `safetensors.torch.load_model`
+- `load_modules(folder, modules, *, strict=True)` loads the weights into each module of a `{name: module}` mapping,
+  the one `save_folder` takes, through `safetensors.torch.load_model`. It checks the names before loading any
+  weights: a name with no saved weights raises `FileNotFoundError`, and with `strict`, saved weights not in the
+  mapping raise `ValueError`. `strict=False` loads a subset
 - The package ships `py.typed`
 - Tutorial notebook: a linear regression saved and loaded, wrapped into `save_pretrained` / `from_pretrained`
   methods for a package's users, and renaming a field with and without reading older specs
@@ -38,7 +40,7 @@ and this project adheres to [Semantic Versioning][].
   cannot read exports written by 0.3
 - Breaking: the module-level `pretrained.load_pretrained` is removed; use `PretrainedConfig.load_folder`, which
   returns `(config, folder)` instead of `(spec, states)`. Build the modules from the config and fill them with
-  `load_module`
+  `load_modules`
 - Breaking: the function `pretrained.save_pretrained(path, spec, states)` is replaced by the method
   `config.save_folder(path, modules)` of a `PretrainedConfig`, leaving the `*_pretrained` names to the methods
   packages write for their users. It takes modules (`{"module": model.module}`) instead of state dicts and writes

@@ -12,7 +12,7 @@ from safetensors import safe_open
 from torch import nn
 
 from modelbinder import pretrained
-from modelbinder.pretrained import PretrainedConfig, load_module
+from modelbinder.pretrained import PretrainedConfig, load_modules
 from modelbinder.registry import ComponentConfig, component
 
 
@@ -45,9 +45,9 @@ def test_round_trips_spec_and_modules(tmp_path):
 
     loaded, folder = PretrainedConfig.load_folder(tmp_path)
     assert loaded == spec and folder == tmp_path
-    torch.testing.assert_close(
-        load_module(nn.Linear(3, 2), folder, "module").state_dict(), linear.state_dict(), rtol=0, atol=0
-    )
+    restored = nn.Linear(3, 2)
+    load_modules(folder, {"module": restored})
+    torch.testing.assert_close(restored.state_dict(), linear.state_dict(), rtol=0, atol=0)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json", "module"]  # no model card by default
 
 
@@ -74,21 +74,45 @@ def test_tied_weights_are_written_once_and_stay_tied(tmp_path):
     _Model().save_folder(tmp_path, {"module": model})
     with safe_open(tmp_path / "module" / "model.safetensors", "pt") as f:
         assert len(list(f.keys())) == 1
-    torch.testing.assert_close(
-        load_module(_Tied(), tmp_path, "module").state_dict(), model.state_dict(), rtol=0, atol=0
-    )
+    restored = _Tied()
+    load_modules(tmp_path, {"module": restored})
+    torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)
 
 
 def test_loading_into_other_keys_fails_unless_not_strict(tmp_path):
     linear = nn.Linear(3, 2)
     _Model().save_folder(tmp_path, {"module": linear})
     with pytest.raises(RuntimeError, match="Unexpected key"):
-        load_module(nn.Linear(3, 2, bias=False), tmp_path, "module")
+        load_modules(tmp_path, {"module": nn.Linear(3, 2, bias=False)})
     no_bias = nn.Linear(3, 2, bias=False)
-    load_module(no_bias, tmp_path, "module", strict=False)
+    load_modules(tmp_path, {"module": no_bias}, strict=False)
     assert torch.equal(no_bias.weight, linear.weight)
-    with pytest.raises(FileNotFoundError, match="No weights named 'ema'"):
-        load_module(nn.Linear(3, 2), tmp_path, "ema")
+
+
+def test_not_strict_loads_a_subset_of_the_modules(tmp_path):
+    head = nn.Linear(1, 1)
+    _Model().save_folder(tmp_path, {"module": nn.Linear(1, 1), "head": head})
+    restored = nn.Linear(1, 1)
+    load_modules(tmp_path, {"head": restored}, strict=False)
+    assert torch.equal(restored.weight, head.weight)
+
+
+@pytest.mark.parametrize(
+    ("names", "strict", "error", "match"),
+    [
+        (["module", "ema"], True, FileNotFoundError, r"No weights named \['ema'\]"),
+        (["module", "ema"], False, FileNotFoundError, r"No weights named \['ema'\]"),
+        (["module"], True, ValueError, r"also holds weights \['head'\]"),
+    ],
+    ids=["missing", "missing_not_strict", "extra"],
+)
+def test_mismatched_names_load_nothing(tmp_path, names, strict, error, match):
+    _Model().save_folder(tmp_path, {"module": nn.Linear(1, 1), "head": nn.Linear(1, 1)})
+    modules = {name: nn.Linear(1, 1) for name in names}
+    before = {name: module.weight.clone() for name, module in modules.items()}
+    with pytest.raises(error, match=match):
+        load_modules(tmp_path, modules, strict=strict)
+    assert all(torch.equal(module.weight, before[name]) for name, module in modules.items())
 
 
 @component("tests.pretrained.carded")

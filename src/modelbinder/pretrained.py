@@ -29,7 +29,7 @@ from torch import nn
 
 from modelbinder.registry import ComponentConfig
 
-__all__ = ["PretrainedConfig", "load_module"]
+__all__ = ["PretrainedConfig", "load_modules"]
 
 CONFIG_NAME = "config.json"
 WEIGHTS_NAME = "model.safetensors"
@@ -108,8 +108,8 @@ class PretrainedConfig(ComponentConfig):
         """Read a config of this family and return it with the local folder containing it.
 
         Pass a local folder or a Hugging Face Hub repo ID (``"org/name"``). For a Hub repo,
-        ``revision`` selects the snapshot. Build any modules from the config, then restore their
-        weights with :func:`load_module`.
+        ``revision`` selects the snapshot. Build the modules from the config, then restore their
+        weights with :func:`load_modules`.
 
         :raises FileNotFoundError: If a local folder does not exist.
         :raises pydantic_core.ValidationError: If ``config.json`` is not a spec, is outside this family, names an
@@ -124,14 +124,21 @@ class PretrainedConfig(ComponentConfig):
         return cls.from_spec(json.loads((folder / CONFIG_NAME).read_text(encoding="utf-8"))), folder
 
 
-def load_module(module: nn.Module, folder: str | Path, name: str, *, strict: bool = True) -> nn.Module:
-    """Load the weights saved as ``name`` in ``folder`` into ``module`` and return it.
+def load_modules(folder: str | Path, modules: Mapping[str, nn.Module], *, strict: bool = True) -> None:
+    """Load the weights saved in ``folder`` into each module of the mapping :meth:`~PretrainedConfig.save_folder` took.
 
-    :raises FileNotFoundError: If ``folder`` holds no weights under ``name``.
-    :raises RuntimeError: If ``strict`` and the module's keys differ from the saved ones.
+    The names are checked before any weights are loaded. With ``strict=False``, ``modules`` may name a subset of the
+    saved weights, and each module's keys may differ from the saved ones.
+
+    :raises FileNotFoundError: If ``folder`` holds no weights under a name in ``modules``.
+    :raises ValueError: If ``strict`` and ``folder`` holds weights under a name not in ``modules``.
+    :raises RuntimeError: If ``strict`` and a module's keys differ from the saved ones.
     """
-    file = Path(folder) / name / WEIGHTS_NAME
-    if not file.is_file():
-        raise FileNotFoundError(f"No weights named {name!r} in {folder}.")
-    load_model(module, file, strict=strict)
-    return module
+    folder = Path(folder)
+    saved = {file.parent.name for file in folder.glob(f"*/{WEIGHTS_NAME}")}
+    if missing := sorted(modules.keys() - saved):
+        raise FileNotFoundError(f"No weights named {missing} in {folder}; it holds {sorted(saved)}.")
+    if strict and (extra := sorted(saved - modules.keys())):
+        raise ValueError(f"{folder} also holds weights {extra}; pass them or use strict=False.")
+    for name, module in modules.items():
+        load_model(module, folder / name / WEIGHTS_NAME, strict=strict)
