@@ -24,6 +24,7 @@ from tempfile import TemporaryDirectory
 from typing import Self
 
 from huggingface_hub import snapshot_download
+from huggingface_hub.utils import HFValidationError, RepositoryNotFoundError
 from safetensors.torch import load_model, save_model
 from torch import nn
 
@@ -107,29 +108,45 @@ class PretrainedConfig(ComponentConfig):
     def load_folder(cls, path_or_repo_id: str | Path, *, revision: str | None = None) -> tuple[Self, Path]:
         """Read a config of this family and return it with the local folder containing it.
 
-        Pass a local folder or a Hugging Face Hub repo ID (``"org/name"``). For a Hub repo,
-        ``revision`` selects the snapshot. Build the modules from the config, then restore their
-        weights with :func:`load_modules`.
+        Pass a local folder or a Hugging Face Hub repo ID (``"org/name"``). For a Hub repo, ``revision`` selects the
+        snapshot, and only ``config.json`` and the weights are downloaded. Build the modules from the config, then
+        restore their weights with :func:`load_modules`.
 
-        :raises FileNotFoundError: If a local folder does not exist.
+        :raises FileNotFoundError: If there is no such local folder or Hub repo.
+        :raises ValueError: If ``revision`` is given for a local folder.
         :raises pydantic_core.ValidationError: If ``config.json`` is not a spec, is outside this family, names an
             unknown type, or fails to validate.
         :raises ImportError: If the entry point of a type's namespace fails to import.
         """
         folder = Path(path_or_repo_id)
-        if not folder.is_dir():
-            if isinstance(path_or_repo_id, Path) or folder.exists() or str(path_or_repo_id).startswith((".", "/", "~")):
-                raise FileNotFoundError(f"No saved folder at {folder}.")
-            folder = Path(snapshot_download(str(path_or_repo_id), revision=revision))
+        if folder.is_dir():
+            if revision is not None:
+                raise ValueError(f"revision {revision!r} is for a Hub repo; {folder} is a local folder.")
+        elif isinstance(path_or_repo_id, Path) or folder.exists() or str(path_or_repo_id).startswith((".", "/", "~")):
+            raise FileNotFoundError(f"No saved folder at {folder}.")
+        else:
+            try:
+                snapshot = snapshot_download(
+                    str(path_or_repo_id), revision=revision, allow_patterns=[CONFIG_NAME, f"*/{WEIGHTS_NAME}"]
+                )
+            except (RepositoryNotFoundError, HFValidationError) as e:  # a mistyped local path reads as a repo id
+                raise FileNotFoundError(
+                    f"No local folder {folder}, and no Hub repo {path_or_repo_id!r} this machine can read."
+                ) from e
+            folder = Path(snapshot)
         return cls.from_spec(json.loads((folder / CONFIG_NAME).read_text(encoding="utf-8"))), folder
 
 
-def load_modules(folder: str | Path, modules: Mapping[str, nn.Module], *, strict: bool = True) -> None:
+def load_modules(
+    folder: str | Path, modules: Mapping[str, nn.Module], *, strict: bool = True
+) -> tuple[list[str], list[str]]:
     """Load the weights saved in ``folder`` into each module of the mapping :meth:`~PretrainedConfig.save_folder` took.
 
     The names are checked before any weights are loaded. With ``strict=False``, ``modules`` may name a subset of the
     saved weights, and each module's keys may differ from the saved ones.
 
+    :returns: The ``(missing, unexpected)`` keys, each prefixed with its module's name, as
+        ``torch.nn.Module.load_state_dict`` returns them. Both are empty when ``strict``.
     :raises FileNotFoundError: If ``folder`` holds no weights under a name in ``modules``.
     :raises ValueError: If ``strict`` and ``folder`` holds weights under a name not in ``modules``.
     :raises RuntimeError: If ``strict`` and a module's keys differ from the saved ones.
@@ -140,5 +157,10 @@ def load_modules(folder: str | Path, modules: Mapping[str, nn.Module], *, strict
         raise FileNotFoundError(f"No weights named {missing} in {folder}; it holds {sorted(saved)}.")
     if strict and (extra := sorted(saved - modules.keys())):
         raise ValueError(f"{folder} also holds weights {extra}; pass them or use strict=False.")
+    missing_keys: list[str] = []
+    unexpected_keys: list[str] = []
     for name, module in modules.items():
-        load_model(module, folder / name / WEIGHTS_NAME, strict=strict)
+        missing_in, unexpected_in = load_model(module, folder / name / WEIGHTS_NAME, strict=strict)
+        missing_keys += (f"{name}.{key}" for key in sorted(missing_in))
+        unexpected_keys += (f"{name}.{key}" for key in sorted(unexpected_in))
+    return missing_keys, unexpected_keys

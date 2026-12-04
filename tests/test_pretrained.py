@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import torch
+from huggingface_hub.utils import HFValidationError, RepositoryNotFoundError
 from pydantic import ValidationError
 from safetensors import safe_open
 from torch import nn
@@ -46,7 +48,7 @@ def test_round_trips_spec_and_modules(tmp_path):
     loaded, folder = PretrainedConfig.load_folder(tmp_path)
     assert loaded == spec and folder == tmp_path
     restored = nn.Linear(3, 2)
-    load_modules(folder, {"module": restored})
+    assert load_modules(folder, {"module": restored}) == ([], [])
     torch.testing.assert_close(restored.state_dict(), linear.state_dict(), rtol=0, atol=0)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json", "module"]  # no model card by default
 
@@ -61,12 +63,34 @@ def test_loads_as_the_expected_family(tmp_path):
 def test_loads_a_hub_snapshot_at_the_requested_revision(tmp_path, monkeypatch):
     _Model().save_folder(tmp_path)
 
-    def snapshot_download(repo_id, *, revision):
+    def snapshot_download(repo_id, *, revision, allow_patterns):
         assert (repo_id, revision) == ("org/model", "test-revision")
+        assert allow_patterns == ["config.json", "*/model.safetensors"]  # not the card or other files
         return str(tmp_path)
 
     monkeypatch.setattr(pretrained, "snapshot_download", snapshot_download)
     assert _Model.load_folder("org/model", revision="test-revision") == (_Model(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RepositoryNotFoundError("Repository Not Found", response=Mock()), HFValidationError("not a repo id")],
+    ids=["no_such_repo", "not_a_repo_id"],
+)
+def test_a_string_that_is_neither_a_folder_nor_a_repo_names_both(tmp_path, monkeypatch, error):
+    def snapshot_download(repo_id, **kwargs):
+        raise error
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pretrained, "snapshot_download", snapshot_download)
+    with pytest.raises(FileNotFoundError, match="No local folder runs/best, and no Hub repo 'runs/best'"):
+        PretrainedConfig.load_folder("runs/best")
+
+
+def test_a_revision_is_refused_for_a_local_folder(tmp_path):
+    _Model().save_folder(tmp_path)
+    with pytest.raises(ValueError, match="is a local folder"):
+        PretrainedConfig.load_folder(tmp_path, revision="v1")
 
 
 def test_tied_weights_are_written_once_and_stay_tied(tmp_path):
@@ -85,8 +109,11 @@ def test_loading_into_other_keys_fails_unless_not_strict(tmp_path):
     with pytest.raises(RuntimeError, match="Unexpected key"):
         load_modules(tmp_path, {"module": nn.Linear(3, 2, bias=False)})
     no_bias = nn.Linear(3, 2, bias=False)
-    load_modules(tmp_path, {"module": no_bias}, strict=False)
+    assert load_modules(tmp_path, {"module": no_bias}, strict=False) == ([], ["module.bias"])
     assert torch.equal(no_bias.weight, linear.weight)
+    nested = nn.Sequential(nn.Linear(3, 2))  # loads nothing, which only the returned keys show
+    missing, unexpected = load_modules(tmp_path, {"module": nested}, strict=False)
+    assert (missing, unexpected) == (["module.0.bias", "module.0.weight"], ["module.bias", "module.weight"])
 
 
 def test_not_strict_loads_a_subset_of_the_modules(tmp_path):

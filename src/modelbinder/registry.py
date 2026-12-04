@@ -109,10 +109,9 @@ class ComponentConfig(BaseModel):
     __init__.__pydantic_base_init__ = True  # pyright: ignore[reportFunctionMemberAccess]
 
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
-        """As pydantic's, but ``update`` is validated; pydantic's skips validation."""
-        if update is None:
-            return super().model_copy(deep=deep)
-        return type(self).model_validate({**dict(self), **update})
+        """As pydantic's, but a copy with ``update`` is validated; pydantic's skips validation."""
+        copy = super().model_copy(update=update, deep=deep)
+        return copy if update is None else type(self).model_validate(dict(copy))
 
     @classmethod
     def model_construct(cls, _fields_set: set[str] | None = None, **values: Any) -> Self:
@@ -125,7 +124,11 @@ class ComponentConfig(BaseModel):
             spec = self.model_dump(mode="json")
         except PydanticSerializationError as e:
             raise PortabilityError(f"{type(self).__name__} holds something a spec cannot: {e}") from None
-        if type(self).model_validate(spec) != self:  # pydantic coerces e.g. NaN, sets, enums in `Any` fields
+        try:
+            read_back = type(self).model_validate(spec)
+        except ValidationError as e:  # e.g. a field written under an alias it is not read by
+            raise PortabilityError(f"{type(self).__name__} does not read back from its spec: {e}") from None
+        if read_back != self:  # pydantic coerces e.g. NaN, sets, enums in `Any` fields
             raise PortabilityError(f"{type(self).__name__} does not read back from its spec; it holds non-JSON values.")
         return spec
 
@@ -177,8 +180,6 @@ def component[C: ComponentConfig](type_id: str, *, version: int = 1) -> Callable
             raise TypeError(f"@component needs a ComponentConfig subclass, got {cls!r}.")
         if reserved := {"type", "version"} & cls.model_fields.keys():
             raise TypeError(f"{cls.__name__}: {sorted(reserved)} are reserved for the spec.")
-        if aliased := sorted(n for n, f in cls.model_fields.items() if f.alias or f.validation_alias):
-            raise TypeError(f"{cls.__name__}: {aliased} have aliases; a spec is keyed by field names.")
         if {"__type_id__", "__version__"} & vars(cls).keys() and _REGISTRY.get(type_id) is not cls:
             raise TypeError(f"{cls.__name__}: give the type id and version to @component, not in the class body.")
         existing = _REGISTRY.get(type_id)

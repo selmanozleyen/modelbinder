@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 import pytest
-from pydantic import Field, ValidationError, model_validator
+from pydantic import ConfigDict, Field, ValidationError, model_validator
 
 from modelbinder.registry import ComponentConfig, PortabilityError, component
 
@@ -212,6 +212,42 @@ def test_an_older_spec_of_the_class_itself_is_validated_once():
 @component("tests.holder")
 class _Holder(ComponentConfig):
     obj: Any = None
+    n: int = 0
+
+
+def test_a_deep_copy_with_an_update_copies_values():
+    config = _Holder(obj={"a": [1]})
+    copy = config.model_copy(update={"n": 1}, deep=True)
+    assert copy == _Holder(obj={"a": [1]}, n=1) and copy.obj["a"] is not config.obj["a"]
+
+
+@component("tests.aliased")
+class _Aliased(ComponentConfig):
+    width: int = Field(1, alias="w")
+
+
+@component("tests.dumped_by_alias")
+class _DumpedByAlias(ComponentConfig):
+    model_config = ConfigDict(serialize_by_alias=True)
+    width: int = Field(1, serialization_alias="w")
+
+
+@component("tests.alias_or_name")
+class _AliasOrName(ComponentConfig):
+    model_config = ConfigDict(validate_by_name=True)
+    width: int = Field(1, alias="w")
+
+
+@pytest.mark.parametrize("config", [_Aliased(w=2), _DumpedByAlias(width=2)], ids=["read_by_alias", "written_by_alias"])
+def test_a_spec_that_does_not_read_back_is_refused(config):
+    with pytest.raises(PortabilityError, match="does not read back"):
+        config.to_spec()
+
+
+def test_an_alias_read_by_name_too_round_trips():
+    config = _AliasOrName(w=2)
+    assert config.to_spec() == {"type": "tests.alias_or_name", "version": 1, "width": 2}
+    assert ComponentConfig.from_spec(config.to_spec()) == config
 
 
 @pytest.mark.parametrize(
@@ -247,8 +283,6 @@ def test_only_a_config_of_the_spec_type_is_built_from_its_keys():
         ("tests.widget", 1, {}, ValueError, "already registered"),
         ("tests.reserved_type", 1, {"type": "x"}, TypeError, "reserved"),
         ("tests.reserved_version", 1, {"version": "x"}, TypeError, "reserved"),
-        ("tests.aliased", 1, {"width": Field(1, alias="w")}, TypeError, "aliases"),
-        ("tests.validation_aliased", 1, {"width": Field(1, validation_alias="w")}, TypeError, "aliases"),
         ("tests.version_zero", 0, {}, TypeError, "positive integer"),
         ("tests.version_bool", True, {}, TypeError, "positive integer"),
     ],
@@ -256,8 +290,6 @@ def test_only_a_config_of_the_spec_type_is_built_from_its_keys():
         "duplicate",
         "reserved_type",
         "reserved_version",
-        "aliased",
-        "validation_aliased",
         "version_zero",
         "version_bool",
     ],
